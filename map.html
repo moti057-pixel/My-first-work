@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>מפת איתור גוש וחלקה</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+  <style>
+    :root {
+      --panel: #ffffff;
+      --text: #1d2330;
+      --muted: #5f6b7d;
+      --border: #dde2ea;
+      --field: #f6f7f9;
+      --accent: #0b6bcb;
+      --accent-text: #ffffff;
+      --error: #b3261e;
+      --parcel: #ffea00;
+      --gush: #00e5ff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --panel: #1b2029;
+        --text: #e7ebf2;
+        --muted: #9aa5b6;
+        --border: #2d3442;
+        --field: #12151b;
+        --accent: #4c9eff;
+        --accent-text: #0b1220;
+        --error: #ff8a80;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      background: #000;
+      color: var(--text);
+      font-family: "Segoe UI", Arial, "Noto Sans Hebrew", sans-serif;
+    }
+    #map { position: fixed; inset: 0; }
+
+    /* סרגל חיפוש צף */
+    .searchbar {
+      position: fixed; z-index: 1000; top: 12px; right: 12px;
+      width: min(440px, calc(100vw - 24px));
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 4px 18px rgba(0,0,0,.25); padding: 10px;
+    }
+    .tabs { display: flex; margin-bottom: 8px; }
+    .tab {
+      flex: 1; background: transparent; color: var(--accent); border: 1px solid var(--border);
+      padding: 6px 10px; font-size: .9rem; cursor: pointer;
+    }
+    .tab:first-child { border-radius: 0 8px 8px 0; }
+    .tab:last-child { border-radius: 8px 0 0 8px; }
+    .tab.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    form { display: flex; gap: 6px; align-items: stretch; }
+    form[data-mode="parcel"] .mode-coord, form[data-mode="coord"] .mode-parcel { display: none; }
+    input {
+      min-width: 0; flex: 1; padding: 10px 12px; font-size: 1rem;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text);
+    }
+    #gush { flex: 0 1 110px; }
+    #coord { text-align: left; }
+    button.go, button.me {
+      border: 0; border-radius: 8px; padding: 0 14px; font-size: 1rem; cursor: pointer; white-space: nowrap;
+    }
+    button.go { background: var(--accent); color: var(--accent-text); }
+    button.me { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+    button:disabled { opacity: .6; cursor: wait; }
+
+    /* שורת תוצאה */
+    #result {
+      position: fixed; z-index: 1000; left: 50%; transform: translateX(-50%);
+      bottom: calc(28px + env(safe-area-inset-bottom));
+      max-width: calc(100vw - 24px);
+      background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 16px;
+      box-shadow: 0 4px 18px rgba(0,0,0,.25); padding: 8px 16px; font-size: .95rem;
+      display: none; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; text-align: center;
+    }
+    #result.show { display: flex; }
+    #result.error { color: var(--error); }
+    #result a { color: var(--accent); text-decoration: none; white-space: nowrap; font-size: .85rem; }
+    #result .coords { direction: ltr; unicode-bidi: isolate; color: var(--muted); font-size: .85rem; }
+
+    /* מפה */
+    .north-arrow { background: rgba(255,255,255,.85); border-radius: 4px; padding: 2px; line-height: 0; }
+    .scale-ratio {
+      background: #2e75b6; color: #fff; border: 1px solid #fff; border-radius: 3px;
+      padding: 1px 7px; font: bold 12px Arial, sans-serif; direction: ltr;
+    }
+    .parcel-label {
+      background: rgba(0,0,0,.65); color: #fff; border: 0; box-shadow: none; font-weight: bold; font-size: 13px;
+    }
+    .gush-label {
+      background: transparent; border: 0; box-shadow: none; padding: 0;
+      color: #fff; font: bold 11px Arial, sans-serif; text-shadow: 0 0 3px #000, 0 0 2px #000;
+    }
+    .gush-label::before { display: none; }
+    .leaflet-container:not(.show-gush-labels) .gush-label { display: none; }
+    .point-label { font-weight: bold; }
+    @media (max-width: 600px) {
+      .searchbar { top: 8px; right: 8px; width: calc(100vw - 16px); padding: 8px; }
+      .leaflet-top { top: 112px; }
+      button.me .txt { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map" role="application" aria-label="מפה"></div>
+
+  <div class="searchbar">
+    <div class="tabs" role="tablist" aria-label="סוג חיפוש">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-mode="parcel">גוש וחלקה</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-mode="coord">נ״צ</button>
+    </div>
+    <form id="searchForm" autocomplete="off" data-mode="parcel">
+      <input class="mode-parcel" id="gush" type="number" inputmode="numeric" min="1" placeholder="גוש" aria-label="גוש" />
+      <input class="mode-parcel" id="helka" type="text" inputmode="numeric" placeholder="חלקה (לא חובה)" aria-label="חלקה" />
+      <input class="mode-coord" id="coord" type="text" inputmode="decimal" dir="ltr"
+        placeholder="181000 667500 / 32.098, 34.794" aria-label="נ״צ ברשת ישראל או במעלות" />
+      <button class="go" id="searchBtn" type="submit">איתור</button>
+      <button class="me" id="myLocBtn" type="button" title="המיקום שלי">📍<span class="txt"> המיקום שלי</span></button>
+    </form>
+  </div>
+
+  <div id="result" role="status" aria-live="polite"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
+  <script>
+    const PARCELS_URL =
+      'https://services8.arcgis.com/JcXY3lLZni6BK4El/arcgis/rest/services/' +
+      encodeURIComponent('חלקות') + '/FeatureServer/0/query';
+    const PAGE_SIZE = 2000;
+
+    proj4.defs('ITM', '+proj=tmerc +lat_0=31.7343936111111 +lon_0=35.2045169444444 +k=1.0000067 ' +
+      '+x_0=219529.584 +y_0=626907.39 +ellps=GRS80 +towgs84=-24.0024,-17.1032,-17.8444,-0.33077,-1.85269,1.66969,5.4248 +units=m +no_defs');
+
+    const $ = (id) => document.getElementById(id);
+    const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+    const form = $('searchForm'), gushInput = $('gush'), helkaInput = $('helka'), coordInput = $('coord');
+    const btn = $('searchBtn'), resultEl = $('result');
+    const ltr = (t) => `⁦${t}⁩`;
+
+    // ---------- מפה ----------
+    const map = L.map('map', { zoomControl: false }).setView([31.6, 34.9], 8);
+    L.control.zoom({ position: 'topleft' }).addTo(map);
+    const ortho = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 20, maxNativeZoom: 18, attribution: 'תצ״א: Esri, Maxar, Earthstar Geographics' }).addTo(map);
+    const labels = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 20, maxNativeZoom: 18 }).addTo(map);
+    const streets = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 20, maxNativeZoom: 18, attribution: 'Esri' });
+    L.control.layers({ 'תצ״א': ortho, 'מפת רחובות': streets }, { 'שמות ויישובים': labels }, { position: 'topleft' }).addTo(map);
+    L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+
+    const NorthArrow = L.Control.extend({
+      onAdd() {
+        const d = L.DomUtil.create('div', 'north-arrow');
+        d.innerHTML = `<svg width="30" height="40" viewBox="0 0 34 44" aria-hidden="true">
+          <text x="17" y="11" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="11" fill="#000">N</text>
+          <polygon points="17,14 25,40 17,34" fill="#000"/>
+          <polygon points="17,14 9,40 17,34" fill="#fff" stroke="#000" stroke-width="1"/></svg>`;
+        return d;
+      },
+    });
+    new NorthArrow({ position: 'bottomright' }).addTo(map);
+    const ScaleRatio = L.Control.extend({
+      onAdd(m) {
+        const d = L.DomUtil.create('div', 'scale-ratio');
+        const upd = () => {
+          const lat = m.getCenter().lat * Math.PI / 180;
+          const den = 40075016.686 * Math.cos(lat) / (256 * Math.pow(2, m.getZoom())) / (0.0254 / 96);
+          const p = Math.pow(10, Math.floor(Math.log10(den)));
+          const best = [1, 2, 2.5, 5, 10].reduce((a, b) => (Math.abs(b * p - den) < Math.abs(a * p - den) ? b : a));
+          d.textContent = '1:' + Math.round(best * p).toLocaleString('en-US');
+        };
+        m.on('zoomend moveend', upd); upd();
+        return d;
+      },
+    });
+    new ScaleRatio({ position: 'bottomleft' }).addTo(map);
+
+    const state = { gush: null, features: [], helkot: [], point: null };
+
+    const gushLayer = L.geoJSON(null, {
+      style: { color: css('--gush'), weight: 2, fillOpacity: 0.05, dashArray: '6 4' },
+      onEachFeature: (f, layer) => {
+        layer.bindTooltip(String(f.properties.PARCEL ?? ''), {
+          permanent: true, direction: 'center', className: 'gush-label', interactive: false,
+        });
+        layer.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false });
+        });
+      },
+    }).addTo(map);
+    const parcelLayer = L.geoJSON(null, {
+      style: { color: css('--parcel'), weight: 4, fillColor: css('--parcel'), fillOpacity: 0.25 },
+      onEachFeature: (f, layer) => layer.bindTooltip(String(f.properties.PARCEL ?? ''),
+        { permanent: true, direction: 'center', className: 'parcel-label' }),
+      interactive: false,
+    }).addTo(map);
+    const pointLayer = L.featureGroup().addTo(map);
+    const toggleGushLabels = () => map.getContainer().classList.toggle('show-gush-labels', map.getZoom() >= 18);
+    map.on('zoomend', toggleGushLabels); toggleGushLabels();
+
+    // ---------- עזרים ----------
+    function showResult(html, isError = false) {
+      resultEl.innerHTML = html;
+      resultEl.classList.toggle('error', isError);
+      resultEl.classList.add('show');
+    }
+    function setBusy(b) { btn.disabled = b; btn.textContent = b ? '…' : 'איתור'; }
+    function toITM(ll) {
+      const [x, y] = proj4('EPSG:4326', 'ITM', [ll.lng, ll.lat]);
+      return [Math.round(x), Math.round(y)];
+    }
+    function parseHelkot(text) {
+      const out = new Set();
+      for (const part of String(text || '').split(/[\s,;]+/).filter(Boolean)) {
+        const m = part.match(/^(\d+)(?:-(\d+))?$/);
+        if (!m) throw new Error(`ערך חלקה לא תקין: "${part}"`);
+        let a = +m[1], b = m[2] ? +m[2] : a;
+        if (a > b) [a, b] = [b, a];
+        if (b - a >= 200) throw new Error('טווח גדול מדי');
+        for (let i = a; i <= b; i++) out.add(i);
+      }
+      return [...out].sort((x, y) => x - y);
+    }
+    function formatHelkot(list) {
+      const parts = [];
+      for (let i = 0; i < list.length; i++) {
+        let j = i;
+        while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+        parts.push(j - i >= 2 ? `${list[i]}-${list[j]}` : list.slice(i, j + 1).join(','));
+        i = j;
+      }
+      return parts.join(',');
+    }
+    function parseCoords(text) {
+      const nums = (String(text).match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+      if (nums.length !== 2) throw new Error('יש להזין שני מספרים: X Y (רשת ישראל) או קו רוחב, קו אורך');
+      let [a, b] = nums;
+      if (a > 1000 && b > 1000) {
+        const isX = (v) => v >= 100000 && v <= 300000, isY = (v) => v >= 350000 && v <= 850000;
+        if (!(isX(a) && isY(b))) [a, b] = [b, a];
+        if (!(isX(a) && isY(b))) throw new Error('הקואורדינטות מחוץ לתחום רשת ישראל');
+        const [lng, lat] = proj4('ITM', 'EPSG:4326', [a, b]);
+        return L.latLng(lat, lng);
+      }
+      const isLat = (v) => v >= 29 && v <= 33.6, isLng = (v) => v >= 34 && v <= 36;
+      if (isLat(a) && isLng(b)) return L.latLng(a, b);
+      if (isLat(b) && isLng(a)) return L.latLng(b, a);
+      throw new Error('הקואורדינטות מחוץ לתחום ישראל');
+    }
+    function updateUrl() {
+      const u = new URL(location.href);
+      ['gush', 'helka', 'pt'].forEach((k) => u.searchParams.delete(k));
+      if (state.gush) u.searchParams.set('gush', state.gush);
+      if (state.helkot.length) u.searchParams.set('helka', formatHelkot(state.helkot));
+      if (state.point) u.searchParams.set('pt', `${state.point.lat.toFixed(6)},${state.point.lng.toFixed(6)}`);
+      history.replaceState(null, '', u);
+    }
+    // קישור לדף המלא (טבלאות ותשריט) עם אותם פרמטרים
+    const sheetLink = () => `<a href="index.html${location.search}">לתשריט ↗</a>`;
+
+    // ---------- שאילתות ----------
+    async function queryParcels(params) {
+      const qs = new URLSearchParams({ outFields: 'GUSH_NUM,PARCEL,LOCALITY_N,OBJECTID', outSR: '4326', returnGeometry: 'true', f: 'geojson', ...params });
+      const res = await fetch(`${PARCELS_URL}?${qs}`);
+      if (!res.ok) throw new Error(`שגיאת שרת (${res.status})`);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.message || 'שגיאה בשאילתה');
+      return data;
+    }
+    async function loadGush(gush) {
+      if (state.gush === gush) return state.features;
+      gushLayer.clearLayers();
+      const features = [];
+      for (let offset = 0; ; offset += PAGE_SIZE) {
+        const data = await queryParcels({ where: `GUSH_NUM=${gush}`, orderByFields: 'OBJECTID', resultOffset: offset, resultRecordCount: PAGE_SIZE });
+        const page = data.features || [];
+        features.push(...page);
+        const more = data.exceededTransferLimit || (data.properties && data.properties.exceededTransferLimit);
+        if (!more || !page.length) break;
+      }
+      gushLayer.addData({ type: 'FeatureCollection', features });
+      state.gush = gush; state.features = features;
+      return features;
+    }
+
+    async function showParcels(gush, helkot, { fit = true } = {}) {
+      gush = parseInt(gush, 10);
+      if (!Number.isInteger(gush) || gush <= 0) { showResult('יש להזין מספר גוש תקין', true); return; }
+      gushInput.value = gush; helkaInput.value = formatHelkot(helkot);
+      setBusy(true);
+      if (state.gush !== gush) showResult('טוען…');
+      parcelLayer.clearLayers();
+      try {
+        const features = await loadGush(gush);
+        state.helkot = helkot;
+        updateUrl();
+        if (!features.length) { showResult(`גוש ${gush} לא נמצא`, true); return; }
+        const locality = features[0].properties.LOCALITY_N || '';
+        if (!helkot.length) {
+          map.fitBounds(gushLayer.getBounds(), { padding: [30, 30] });
+          showResult(`<b>גוש ${gush}</b> · ${features.length} חלקות${locality ? ` · ${locality}` : ''} ${sheetLink()}`);
+          return;
+        }
+        const want = new Set(helkot);
+        const matches = features.filter((f) => want.has(Number(f.properties.PARCEL)));
+        const found = new Set(matches.map((f) => Number(f.properties.PARCEL)));
+        gushLayer.eachLayer((l) => {
+          const el = l.getTooltip() && l.getTooltip().getElement();
+          if (el) el.style.visibility = found.has(Number(l.feature.properties.PARCEL)) ? 'hidden' : '';
+        });
+        if (!matches.length) {
+          map.fitBounds(gushLayer.getBounds(), { padding: [30, 30] });
+          showResult(`חלקה ${formatHelkot(helkot)} לא נמצאה בגוש ${gush}`, true);
+          return;
+        }
+        parcelLayer.addData({ type: 'FeatureCollection', features: matches });
+        if (fit) map.fitBounds(parcelLayer.getBounds(), { padding: [60, 60], maxZoom: 19 });
+        const missing = helkot.filter((h) => !found.has(h));
+        const coord = state.point ? ` <span class="coords">${ltr(toITM(state.point).join(' / '))}</span>` : '';
+        showResult(`<b>גוש ${gush} חלקה ${formatHelkot([...found].sort((a, b) => a - b))}</b>${locality ? ` · ${locality}` : ''}${coord}` +
+          (missing.length ? ` · <span style="color:var(--error)">לא נמצאו: ${formatHelkot(missing)}</span>` : '') + ` ${sheetLink()}`);
+      } catch (err) {
+        console.error(err);
+        showResult(`לא ניתן לטעון נתונים: ${err.message}`, true);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // ---------- נ"צ / המיקום שלי ----------
+    function setPoint(latlng, kind = 'coord', accuracy = 0) {
+      pointLayer.clearLayers();
+      state.point = latlng ? { lat: latlng.lat, lng: latlng.lng } : null;
+      if (!latlng) return;
+      const me = kind === 'me';
+      if (me && accuracy) {
+        L.circle(latlng, { radius: accuracy, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(pointLayer);
+      }
+      L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: me ? '#1a73e8' : '#ff2d2d', fillOpacity: 1, interactive: false })
+        .bindTooltip(me ? 'המיקום שלי' : 'נ״צ', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
+        .addTo(pointLayer);
+    }
+    async function locatePoint(latlng, kind = 'coord', accuracy = 0) {
+      setPoint(latlng, kind, accuracy);
+      map.setView(latlng, 18);
+      showResult('מזהה גוש וחלקה…');
+      try {
+        const data = await queryParcels({
+          geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+          spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'false',
+        });
+        const f = data.features && data.features[0];
+        const itm = ltr(toITM(latlng).join(' / '));
+        if (!f) {
+          parcelLayer.clearLayers(); gushLayer.clearLayers();
+          Object.assign(state, { gush: null, features: [], helkot: [] });
+          updateUrl();
+          showResult(`<span class="coords">${itm}</span> · לא נמצאה חלקה רשומה בנקודה`, true);
+          return;
+        }
+        await showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false });
+        const link = resultEl.querySelector('a');
+        if (accuracy && link) link.insertAdjacentHTML('beforebegin', `<span class="coords">±${Math.round(accuracy)} מ׳</span> `);
+      } catch (err) {
+        console.error(err);
+        showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
+      }
+    }
+    function locateMe() {
+      if (!navigator.geolocation) { showResult('הדפדפן לא תומך באיתור מיקום', true); return; }
+      showResult('מאתר את המיקום שלך…');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => locatePoint(L.latLng(pos.coords.latitude, pos.coords.longitude), 'me', pos.coords.accuracy),
+        (err) => showResult(err.code === 1 ? 'הגישה למיקום נחסמה. יש לאשר גישה למיקום בהגדרות הדפדפן.'
+          : err.code === 3 ? 'איתור המיקום לקח יותר מדי זמן. נסו שוב.' : 'לא ניתן לקבל מיקום כרגע.', true),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+      );
+    }
+
+    // ---------- אירועים ----------
+    function setMode(mode) {
+      form.dataset.mode = mode;
+      document.querySelectorAll('.tab').forEach((t) => {
+        const on = t.dataset.mode === mode;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', String(on));
+      });
+      (mode === 'coord' ? coordInput : gushInput).focus();
+    }
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      try {
+        if (form.dataset.mode === 'coord') {
+          locatePoint(parseCoords(coordInput.value));
+        } else {
+          if (!gushInput.value) throw new Error('יש להזין מספר גוש');
+          setPoint(null);
+          showParcels(gushInput.value, parseHelkot(helkaInput.value));
+        }
+        document.activeElement && document.activeElement.blur(); // סגירת המקלדת בטלפון
+      } catch (err) {
+        showResult(err.message, true);
+      }
+    });
+    $('myLocBtn').addEventListener('click', locateMe);
+    map.on('click', (e) => locatePoint(e.latlng));
+
+    // פתיחה מקישור: ?gush=&helka=&pt=
+    const params = new URLSearchParams(location.search);
+    let pt = null;
+    try { if (params.get('pt')) pt = parseCoords(params.get('pt')); } catch { pt = null; }
+    if (params.get('gush')) {
+      if (pt) setPoint(pt);
+      try { showParcels(params.get('gush'), parseHelkot(params.get('helka'))); } catch (err) { showResult(err.message, true); }
+    } else if (pt) {
+      locatePoint(pt);
+    }
+  </script>
+</body>
+</html>
