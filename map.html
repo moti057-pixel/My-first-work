@@ -81,6 +81,10 @@
     #result.show { display: flex; }
     #result.error { color: var(--error); }
     #result a { color: var(--accent); text-decoration: none; white-space: nowrap; font-size: .85rem; }
+    #result a.nav-btn {
+      background: var(--accent); color: var(--accent-text); border-radius: 999px;
+      padding: 6px 14px; font-size: .9rem; font-weight: bold;
+    }
     #result .coords { direction: ltr; unicode-bidi: isolate; color: var(--muted); font-size: .85rem; }
 
     /* מפה */
@@ -185,7 +189,8 @@
     });
     new ScaleRatio({ position: 'bottomleft' }).addTo(map);
 
-    const state = { gush: null, features: [], helkot: [], point: null };
+    // point = יעד נ"צ; me = המיקום שלי; destIsMe = החלקה המוצגת זוהתה מהמיקום שלי (אין יעד לניווט)
+    const state = { gush: null, features: [], helkot: [], point: null, me: null, destIsMe: false, lastBase: '', lastErr: false };
 
     const gushLayer = L.geoJSON(null, {
       style: { color: css('--gush'), weight: 2, fillOpacity: 0.05, dashArray: '6 4' },
@@ -195,6 +200,8 @@
         });
         layer.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
+          setPoint(null);
+          state.destIsMe = false;
           showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false });
         });
       },
@@ -205,7 +212,8 @@
         { permanent: true, direction: 'center', className: 'parcel-label' }),
       interactive: false,
     }).addTo(map);
-    const pointLayer = L.featureGroup().addTo(map);
+    const pointLayer = L.featureGroup().addTo(map); // יעד (נ"צ)
+    const meLayer = L.featureGroup().addTo(map);    // המיקום שלי
     const toggleGushLabels = () => map.getContainer().classList.toggle('show-gush-labels', map.getZoom() >= 18);
     map.on('zoomend', toggleGushLabels); toggleGushLabels();
 
@@ -269,6 +277,37 @@
     // קישור לדף המלא (טבלאות ותשריט) עם אותם פרמטרים
     const sheetLink = () => `<a href="index.html${location.search}">לתשריט ↗</a>`;
 
+    // יעד לניווט: הנקודה שסומנה, אחרת מרכז החלקה/הגוש
+    function navTarget() {
+      if (state.point) return state.point;
+      if (state.destIsMe) return null; // החלקה שבה אני נמצא - אין לאן לנווט
+      const layers = parcelLayer.getLayers().length ? parcelLayer.getLayers() : gushLayer.getLayers();
+      if (!layers.length) return null;
+      if (layers.length === 1 && layers[0].getCenter) return layers[0].getCenter();
+      return L.featureGroup(layers).getBounds().getCenter();
+    }
+    function wazeLink() {
+      const t = navTarget();
+      if (!t) return '';
+      const url = `https://waze.com/ul?ll=${t.lat.toFixed(6)},${t.lng.toFixed(6)}&navigate=yes`;
+      return `<a class="nav-btn" href="${url}" target="_blank" rel="noopener">🚗 ניווט ב-Waze</a>`;
+    }
+    function navInfo() {
+      if (!state.me) return '';
+      const t = navTarget();
+      const acc = state.me.acc ? ` (±${Math.round(state.me.acc)} מ׳)` : '';
+      if (!t) return `<span class="coords">📍 המיקום שלך${acc}</span>`;
+      const m = L.latLng(state.me).distanceTo(t);
+      const d = m >= 1000 ? `${(m / 1000).toFixed(1)} ק״מ` : `${Math.round(m)} מ׳`;
+      return `<span class="coords">📍 מרחק אווירי ממך: ${d}${acc}</span>`;
+    }
+    const resultLinks = () => `${navInfo()} ${wazeLink()} ${sheetLink()}`;
+    // תוצאה ראשית + קישורי ניווט (נבנית מחדש כשהמיקום שלי מתעדכן)
+    function showMain(base, isError = false) {
+      state.lastBase = base; state.lastErr = isError;
+      showResult(`${base} ${resultLinks()}`, isError);
+    }
+
     // ---------- שאילתות ----------
     async function queryParcels(params) {
       const qs = new URLSearchParams({ outFields: 'GUSH_NUM,PARCEL,LOCALITY_N,OBJECTID', outSR: '4326', returnGeometry: 'true', f: 'geojson', ...params });
@@ -294,7 +333,7 @@
       return features;
     }
 
-    async function showParcels(gush, helkot, { fit = true } = {}) {
+    async function showParcels(gush, helkot, { fit = true, prefix = '' } = {}) {
       gush = parseInt(gush, 10);
       if (!Number.isInteger(gush) || gush <= 0) { showResult('יש להזין מספר גוש תקין', true); return; }
       gushInput.value = gush; helkaInput.value = formatHelkot(helkot);
@@ -309,7 +348,7 @@
         const locality = features[0].properties.LOCALITY_N || '';
         if (!helkot.length) {
           map.fitBounds(gushLayer.getBounds(), { padding: [30, 30] });
-          showResult(`<b>גוש ${gush}</b> · ${features.length} חלקות${locality ? ` · ${locality}` : ''} ${sheetLink()}`);
+          showMain(`<b>${prefix}גוש ${gush}</b> · ${features.length} חלקות${locality ? ` · ${locality}` : ''}`);
           return;
         }
         const want = new Set(helkot);
@@ -328,8 +367,8 @@
         if (fit) map.fitBounds(parcelLayer.getBounds(), { padding: [60, 60], maxZoom: 19 });
         const missing = helkot.filter((h) => !found.has(h));
         const coord = state.point ? ` <span class="coords">${ltr(toITM(state.point).join(' / '))}</span>` : '';
-        showResult(`<b>גוש ${gush} חלקה ${formatHelkot([...found].sort((a, b) => a - b))}</b>${locality ? ` · ${locality}` : ''}${coord}` +
-          (missing.length ? ` · <span style="color:var(--error)">לא נמצאו: ${formatHelkot(missing)}</span>` : '') + ` ${sheetLink()}`);
+        showMain(`<b>${prefix}גוש ${gush} חלקה ${formatHelkot([...found].sort((a, b) => a - b))}</b>${locality ? ` · ${locality}` : ''}${coord}` +
+          (missing.length ? ` · <span style="color:var(--error)">לא נמצאו: ${formatHelkot(missing)}</span>` : ''));
       } catch (err) {
         console.error(err);
         showResult(`לא ניתן לטעון נתונים: ${err.message}`, true);
@@ -339,20 +378,27 @@
     }
 
     // ---------- נ"צ / המיקום שלי ----------
-    function setPoint(latlng, kind = 'coord', accuracy = 0) {
+    function setPoint(latlng) {
       pointLayer.clearLayers();
       state.point = latlng ? { lat: latlng.lat, lng: latlng.lng } : null;
       if (!latlng) return;
-      const me = kind === 'me';
-      if (me && accuracy) {
-        L.circle(latlng, { radius: accuracy, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(pointLayer);
-      }
-      L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: me ? '#1a73e8' : '#ff2d2d', fillOpacity: 1, interactive: false })
-        .bindTooltip(me ? 'המיקום שלי' : 'נ״צ', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
+      L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: '#ff2d2d', fillOpacity: 1, interactive: false })
+        .bindTooltip('נ״צ', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
         .addTo(pointLayer);
     }
-    async function locatePoint(latlng, kind = 'coord', accuracy = 0) {
-      setPoint(latlng, kind, accuracy);
+    function setMe(latlng, accuracy = 0) {
+      meLayer.clearLayers();
+      state.me = { lat: latlng.lat, lng: latlng.lng, acc: accuracy };
+      if (accuracy) {
+        L.circle(latlng, { radius: accuracy, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(meLayer);
+      }
+      L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1, interactive: false })
+        .bindTooltip('המיקום שלי', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
+        .addTo(meLayer);
+    }
+    async function locatePoint(latlng) {
+      state.destIsMe = false;
+      setPoint(latlng);
       map.setView(latlng, 18);
       showResult('מזהה גוש וחלקה…');
       try {
@@ -366,12 +412,35 @@
           parcelLayer.clearLayers(); gushLayer.clearLayers();
           Object.assign(state, { gush: null, features: [], helkot: [] });
           updateUrl();
-          showResult(`<span class="coords">${itm}</span> · לא נמצאה חלקה רשומה בנקודה`, true);
+          showMain(`<span class="coords">${itm}</span> · <span style="color:var(--error)">לא נמצאה חלקה רשומה בנקודה</span>`);
           return;
         }
         await showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false });
-        const link = resultEl.querySelector('a');
-        if (accuracy && link) link.insertAdjacentHTML('beforebegin', `<span class="coords">±${Math.round(accuracy)} מ׳</span> `);
+      } catch (err) {
+        console.error(err);
+        showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
+      }
+    }
+    // המיקום שלי: אם כבר יש יעד - מציגים את שניהם, מרחק וניווט; אחרת מזהים את החלקה שבה אני נמצא
+    async function onMyLocation(latlng, accuracy) {
+      setMe(latlng, accuracy);
+      if (navTarget()) {
+        const b = L.latLngBounds([latlng, navTarget()]);
+        map.fitBounds(b, { padding: [80, 80], maxZoom: 18 });
+        showMain(state.lastBase, state.lastErr);
+        return;
+      }
+      map.setView(latlng, 18);
+      showResult('מזהה את הגוש והחלקה שבהם אתה נמצא…');
+      try {
+        const data = await queryParcels({
+          geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+          spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'false',
+        });
+        const f = data.features && data.features[0];
+        if (!f) { showMain(`<span class="coords">${ltr(toITM(latlng).join(' / '))}</span> · לא נמצאה חלקה רשומה במיקומך`); return; }
+        state.destIsMe = true;
+        await showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false, prefix: 'אתה נמצא ב' });
       } catch (err) {
         console.error(err);
         showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
@@ -381,7 +450,7 @@
       if (!navigator.geolocation) { showResult('הדפדפן לא תומך באיתור מיקום', true); return; }
       showResult('מאתר את המיקום שלך…');
       navigator.geolocation.getCurrentPosition(
-        (pos) => locatePoint(L.latLng(pos.coords.latitude, pos.coords.longitude), 'me', pos.coords.accuracy),
+        (pos) => onMyLocation(L.latLng(pos.coords.latitude, pos.coords.longitude), pos.coords.accuracy),
         (err) => showResult(err.code === 1 ? 'הגישה למיקום נחסמה. יש לאשר גישה למיקום בהגדרות הדפדפן.'
           : err.code === 3 ? 'איתור המיקום לקח יותר מדי זמן. נסו שוב.' : 'לא ניתן לקבל מיקום כרגע.', true),
         { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
@@ -407,6 +476,7 @@
         } else {
           if (!gushInput.value) throw new Error('יש להזין מספר גוש');
           setPoint(null);
+          state.destIsMe = false;
           showParcels(gushInput.value, parseHelkot(helkaInput.value));
         }
         document.activeElement && document.activeElement.blur(); // סגירת המקלדת בטלפון
