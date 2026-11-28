@@ -71,7 +71,7 @@
       color: var(--text);
     }
     #helka { width: 150px; }
-    #coord { width: 250px; text-align: left; }
+    #coordX, #coordY { width: 130px; text-align: left; }
     .map-only { font-size: .8rem; font-weight: normal; color: var(--accent); text-decoration: none; margin-inline-start: 8px; }
     .search { display: flex; flex-direction: column; gap: 6px; }
     .tabs { display: flex; }
@@ -230,7 +230,7 @@
       aside { width: 100%; border-inline-start: 0; border-top: 1px solid var(--border); }
       input { width: 90px; }
       #helka { width: 130px; }
-      #coord { width: min(250px, calc(100vw - 32px)); }
+      #coordX, #coordY { width: 110px; }
     }
 
     /* שדות למילוי */
@@ -347,8 +347,11 @@
         <label class="mode-parcel">חלקה / חלקות
           <input id="helka" type="text" inputmode="numeric" placeholder="49,50 או 49-51" />
         </label>
-        <label class="mode-coord">נ״צ (רשת ישראל או מעלות)
-          <input id="coord" type="text" inputmode="decimal" dir="ltr" placeholder="181000 667500  /  32.098, 34.794" />
+        <label class="mode-coord">X (מזרח / קו אורך)
+          <input id="coordX" type="text" inputmode="decimal" dir="ltr" enterkeyhint="next" placeholder="181000" />
+        </label>
+        <label class="mode-coord">Y (צפון / קו רוחב)
+          <input id="coordY" type="text" inputmode="decimal" dir="ltr" enterkeyhint="search" placeholder="667500" />
         </label>
         <button id="searchBtn" type="submit">איתור</button>
         <button id="myLocBtn" type="button" class="secondary">📍 המיקום שלי</button>
@@ -367,7 +370,7 @@
           לחיצה על המפה מזהה את הגוש והחלקה בנקודה. Shift + לחיצה על חלקה בגוש מוסיפה או מסירה אותה.<br />
           לסימון שטח: כלי הציור (מחומש / מלבן) בצד המפה. השטח המסומן בכל חלקה יחושב אוטומטית.
           לחיצה על סימון מאפשרת לתת לו שם (למשל 308א).<br />
-          לשונית "נ״צ": איתור לפי קואורדינטות ברשת ישראל (181000 667500) או במעלות (32.098, 34.794).
+          לשונית "נ״צ": X ו-Y ברשת ישראל (181000, 667500) או במעלות (קו אורך 34.794, קו רוחב 32.098).
           "📍 המיקום שלי" מאתר את המיקום הנוכחי שלכם ואת הגוש והחלקה שבו.
         </p>
       </div>
@@ -685,6 +688,7 @@
 
     async function locatePoint(latlng, kind = 'coord', accuracy = 0) {
       setPoint(latlng, kind, accuracy);
+      if (window.fillCoordFields) fillCoordFields(latlng);
       map.setView(latlng, 18);
       setStatus('מזהה גוש וחלקה בנקודה…');
       try {
@@ -1337,7 +1341,30 @@
     }
 
     // ---------- אירועים ----------
-    const coordInput = $('coord');
+
+    // שתי רובריקות נ"צ: X (מזרח / קו אורך) ו-Y (צפון / קו רוחב)
+    const coordX = $('coordX'), coordY = $('coordY');
+    function readCoordFields() {
+      const x = coordX.value.trim(), y = coordY.value.trim();
+      if (!x || !y) throw new Error('יש להזין X וגם Y');
+      return parseCoords(`${x} ${y}`);
+    }
+    function fillCoordFields(latlng) {
+      const itm = toITM(latlng);
+      if (itm) { coordX.value = itm[0]; coordY.value = itm[1]; }
+    }
+    // הדבקה של שני מספרים לרובריקה אחת מתחלקת אוטומטית
+    [coordX, coordY].forEach((inp) => inp.addEventListener('input', () => {
+      const nums = inp.value.match(/-?\d+(?:\.\d+)?/g);
+      if (nums && nums.length === 2 && /[\s,;/]/.test(inp.value.trim())) {
+        coordX.value = nums[0]; coordY.value = nums[1];
+      }
+    }));
+    // Enter ב-X עובר ל-Y
+    coordX.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !coordY.value.trim()) { e.preventDefault(); coordY.focus(); }
+    });
+
     function setMode(mode) {
       form.dataset.mode = mode;
       document.querySelectorAll('.tabs .tab').forEach((t) => {
@@ -1345,14 +1372,14 @@
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', String(on));
       });
-      (mode === 'coord' ? coordInput : gushInput).focus();
+      (mode === 'coord' ? coordX : gushInput).focus();
     }
     document.querySelectorAll('.tabs .tab').forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       try {
         if (form.dataset.mode === 'coord') {
-          locatePoint(parseCoords(coordInput.value), 'coord');
+          locatePoint(readCoordFields(), 'coord');
         } else {
           if (!gushInput.value) throw new Error('יש להזין מספר גוש');
           setPoint(null);

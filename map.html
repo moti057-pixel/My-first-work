@@ -61,7 +61,10 @@
       border: 1px solid var(--border); border-radius: 8px; background: var(--field); color: var(--text);
     }
     #gush { flex: 0 1 110px; }
-    #coord { text-align: left; }
+    #coordX, #coordY { text-align: left; width: 100%; }
+    .fld { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: .75rem; color: var(--muted); }
+    form[data-mode="coord"] { align-items: flex-end; }
+    form[data-mode="coord"] button.go, form[data-mode="coord"] button.me { height: 42px; }
     button.go, button.me {
       border: 0; border-radius: 8px; padding: 0 14px; font-size: 1rem; cursor: pointer; white-space: nowrap;
     }
@@ -123,8 +126,12 @@
     <form id="searchForm" autocomplete="off" data-mode="parcel">
       <input class="mode-parcel" id="gush" type="number" inputmode="numeric" min="1" placeholder="גוש" aria-label="גוש" />
       <input class="mode-parcel" id="helka" type="text" inputmode="numeric" placeholder="חלקה (לא חובה)" aria-label="חלקה" />
-      <input class="mode-coord" id="coord" type="text" inputmode="decimal" dir="ltr"
-        placeholder="181000 667500 / 32.098, 34.794" aria-label="נ״צ ברשת ישראל או במעלות" />
+      <label class="mode-coord fld"><span>X (מזרח)</span>
+        <input id="coordX" type="text" inputmode="decimal" dir="ltr" enterkeyhint="next"
+          placeholder="181000" aria-label="X - מזרח (רשת ישראל) או קו אורך" /></label>
+      <label class="mode-coord fld"><span>Y (צפון)</span>
+        <input id="coordY" type="text" inputmode="decimal" dir="ltr" enterkeyhint="search"
+          placeholder="667500" aria-label="Y - צפון (רשת ישראל) או קו רוחב" /></label>
       <button class="go" id="searchBtn" type="submit">איתור</button>
       <button class="me" id="myLocBtn" type="button" title="המיקום שלי">📍<span class="txt"> המיקום שלי</span></button>
     </form>
@@ -145,7 +152,7 @@
 
     const $ = (id) => document.getElementById(id);
     const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-    const form = $('searchForm'), gushInput = $('gush'), helkaInput = $('helka'), coordInput = $('coord');
+    const form = $('searchForm'), gushInput = $('gush'), helkaInput = $('helka');
     const btn = $('searchBtn'), resultEl = $('result');
     const ltr = (t) => `⁦${t}⁩`;
 
@@ -406,6 +413,7 @@
     async function locatePoint(latlng) {
       state.destIsMe = false;
       setPoint(latlng);
+      fillCoordFields(latlng);
       map.setView(latlng, 18);
       showResult('מזהה גוש וחלקה…');
       try {
@@ -464,6 +472,30 @@
       );
     }
 
+
+    // שתי רובריקות נ"צ: X (מזרח / קו אורך) ו-Y (צפון / קו רוחב)
+    const coordX = $('coordX'), coordY = $('coordY');
+    function readCoordFields() {
+      const x = coordX.value.trim(), y = coordY.value.trim();
+      if (!x || !y) throw new Error('יש להזין X וגם Y');
+      return parseCoords(`${x} ${y}`);
+    }
+    function fillCoordFields(latlng) {
+      const itm = toITM(latlng);
+      if (itm) { coordX.value = itm[0]; coordY.value = itm[1]; }
+    }
+    // הדבקה של שני מספרים לרובריקה אחת מתחלקת אוטומטית
+    [coordX, coordY].forEach((inp) => inp.addEventListener('input', () => {
+      const nums = inp.value.match(/-?\d+(?:\.\d+)?/g);
+      if (nums && nums.length === 2 && /[\s,;/]/.test(inp.value.trim())) {
+        coordX.value = nums[0]; coordY.value = nums[1];
+      }
+    }));
+    // Enter ב-X עובר ל-Y
+    coordX.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !coordY.value.trim()) { e.preventDefault(); coordY.focus(); }
+    });
+
     // ---------- אירועים ----------
     function setMode(mode) {
       form.dataset.mode = mode;
@@ -472,14 +504,14 @@
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', String(on));
       });
-      (mode === 'coord' ? coordInput : gushInput).focus();
+      (mode === 'coord' ? coordX : gushInput).focus();
     }
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       try {
         if (form.dataset.mode === 'coord') {
-          locatePoint(parseCoords(coordInput.value));
+          locatePoint(readCoordFields());
         } else {
           if (!gushInput.value) throw new Error('יש להזין מספר גוש');
           setPoint(null);
