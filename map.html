@@ -85,6 +85,8 @@
       background: var(--accent); color: var(--accent-text); border-radius: 999px;
       padding: 6px 14px; font-size: .9rem; font-weight: bold;
     }
+    #result a.nav-btn.alt { background: transparent; color: var(--accent); border: 1.5px solid var(--accent); }
+    .nav-btns { display: inline-flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
     #result .coords { direction: ltr; unicode-bidi: isolate; color: var(--muted); font-size: .85rem; }
 
     /* מפה */
@@ -289,8 +291,13 @@
     function wazeLink() {
       const t = navTarget();
       if (!t) return '';
-      const url = `https://waze.com/ul?ll=${t.lat.toFixed(6)},${t.lng.toFixed(6)}&navigate=yes`;
-      return `<a class="nav-btn" href="${url}" target="_blank" rel="noopener">🚗 ניווט ב-Waze</a>`;
+      const ll = `${t.lat.toFixed(6)},${t.lng.toFixed(6)}`;
+      const waze = `https://waze.com/ul?ll=${ll}&navigate=yes`;
+      // ללא origin - Google Maps מתחיל מהמיקום הנוכחי של המכשיר
+      const gmaps = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
+      return `<span class="nav-btns">` +
+        `<a class="nav-btn" href="${waze}" target="_blank" rel="noopener">🚗 ניווט ב-Waze</a>` +
+        `<a class="nav-btn alt" href="${gmaps}" target="_blank" rel="noopener">🗺️ ניווט ב-Google Maps</a></span>`;
     }
     function navInfo() {
       if (!state.me) return '';
