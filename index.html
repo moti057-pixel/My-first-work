@@ -1076,6 +1076,10 @@
         makeCopyButton('העתקת קישור לדף', () => location.href),
         makeCopyButton('העתקת קואורדינטות', () => `${lat}, ${lng}`),
         el('button', { type: 'button', class: 'secondary primary', onclick: () => sendEmail(gush, selected, marked) }, '✉️ שליחה במייל'),
+        el('button', { type: 'button', class: 'secondary primary', onclick: () => shareWhatsApp(
+          `גוש ${gush}${selected.length ? ` חלקה ${formatHelkot(selected.map((f) => Number(f.properties.PARCEL)))}` : ''}`,
+          uniq((selected.length ? selected : gushFeatures).map((f) => f.properties.LOCALITY_N)).join(', '),
+          state.point || c) }, '💬 שיתוף בוואטסאפ'),
         el('button', { type: 'button', class: 'secondary primary', onclick: printSheet }, '🖨️ הדפסה'),
       ));
     }
@@ -1098,7 +1102,9 @@
       detailsEl.append(el('div', { class: 'links' },
         makeLink('Google Maps', `https://www.google.com/maps?q=${p.lat},${p.lng}&t=k`),
         makeCopyButton('העתקת קישור לדף', () => location.href),
-        makeCopyButton('העתקת נ״צ', () => (itm ? `${itm[0]} ${itm[1]}` : `${p.lat}, ${p.lng}`))));
+        makeCopyButton('העתקת נ״צ', () => (itm ? `${itm[0]} ${itm[1]}` : `${p.lat}, ${p.lng}`)),
+        el('button', { type: 'button', class: 'secondary primary', onclick: () => shareWhatsApp(
+          p.kind === 'me' ? 'המיקום שלי' : 'נקודת ציון', '', p) }, '💬 שיתוף בוואטסאפ')));
     }
 
     // טבלת התשריט להדפסה: גוש | חלקה | חלקיות | שטח בדונם בערך (תא שטח ממוזג)
@@ -1256,6 +1262,22 @@
 
     function startPolygon() {
       new L.Draw.Polygon(map, { allowIntersection: false, showArea: false, shapeOptions: drawStyle }).enable();
+    }
+
+    // שיתוף בוואטסאפ: תיאור, נ"צ, קישורי ניווט וקישור לדף עם כל הפרטים
+    function shareWhatsApp(title, locality, latlng) {
+      const ll = `${latlng.lat.toFixed(6)},${latlng.lng.toFixed(6)}`;
+      const itm = toITM(latlng);
+      const lines = [
+        `📍 ${title}`,
+        locality,
+        fileNo ? `מס׳ תיק: ${fileNo}` : '',
+        itm ? `נ״צ: ${itm[0]} / ${itm[1]}` : '',
+        `ניווט ב-Waze: https://waze.com/ul?ll=${ll}&navigate=yes`,
+        `Google Maps: https://www.google.com/maps/search/?api=1&query=${ll}`,
+        `קישור לתשריט: ${location.href}`,
+      ].filter(Boolean);
+      window.open(`https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener');
     }
 
     function sendEmail(gush, selected, marked) {

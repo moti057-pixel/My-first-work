@@ -315,7 +315,29 @@
       const d = m >= 1000 ? `${(m / 1000).toFixed(1)} ק״מ` : `${Math.round(m)} מ׳`;
       return `<span class="coords">📍 מרחק אווירי ממך: ${d}${acc}</span>`;
     }
-    const resultLinks = () => `${navInfo()} ${wazeLink()} ${sheetLink()}`;
+    // שיתוף בוואטסאפ: היעד, ואם אין יעד - המיקום שלי
+    function whatsappLink() {
+      const dest = navTarget();
+      const t = dest || (state.me ? L.latLng(state.me.lat, state.me.lng) : null);
+      if (!t) return '';
+      const ll = `${t.lat.toFixed(6)},${t.lng.toFixed(6)}`;
+      const helkot = parcelLayer.getLayers().map((l) => Number(l.feature.properties.PARCEL)).sort((a, b) => a - b);
+      const parcelTxt = state.gush ? `גוש ${state.gush}${helkot.length ? ` חלקה ${formatHelkot(helkot)}` : ''}` : '';
+      const locality = (state.features[0] && state.features[0].properties.LOCALITY_N) || '';
+      const itm = toITM(t);
+      const page = new URL(location.href);
+      if (state.point || !dest) page.searchParams.set('pt', ll); // חלקה - מספיקים גוש וחלקה
+      const lines = [
+        dest ? `📍 ${parcelTxt || 'מיקום'}` : `📍 המיקום שלי${parcelTxt ? ` (${parcelTxt})` : ''}`,
+        locality,
+        `נ״צ: ${itm[0]} / ${itm[1]}`,
+        `ניווט ב-Waze: https://waze.com/ul?ll=${ll}&navigate=yes`,
+        `Google Maps: https://www.google.com/maps/search/?api=1&query=${ll}`,
+        `מפה: ${page.href}`,
+      ].filter(Boolean);
+      return `<a class="nav-btn alt share" href="https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}" target="_blank" rel="noopener">💬 שיתוף בוואטסאפ</a>`;
+    }
+    const resultLinks = () => `${navInfo()} ${wazeLink()} ${whatsappLink()} ${sheetLink()}`;
     // תוצאה ראשית + קישורי ניווט (נבנית מחדש כשהמיקום שלי מתעדכן)
     function showMain(base, isError = false) {
       state.lastBase = base; state.lastErr = isError;
