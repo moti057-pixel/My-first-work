@@ -72,6 +72,7 @@
     }
     #helka { width: 150px; }
     #coord { width: 250px; text-align: left; }
+    .map-only { font-size: .8rem; font-weight: normal; color: var(--accent); text-decoration: none; margin-inline-start: 8px; }
     .search { display: flex; flex-direction: column; gap: 6px; }
     .tabs { display: flex; }
     .tabs .tab {
@@ -333,7 +334,7 @@
 </head>
 <body>
   <header>
-    <h1>איתור גוש וחלקה / נ״צ על גבי תצ״א</h1>
+    <h1>איתור גוש וחלקה / נ״צ על גבי תצ״א <a class="map-only" href="map.html">מפה בלבד ↗</a></h1>
     <div class="search">
       <div class="tabs" role="tablist" aria-label="סוג חיפוש">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-mode="parcel">גוש וחלקה</button>
@@ -1362,6 +1363,11 @@
       }
     });
     $('myLocBtn').addEventListener('click', locateMe);
+    document.querySelector('.map-only').addEventListener('click', (e) => {
+      const u = new URL('map.html', location.href);
+      for (const k of ['gush', 'helka', 'pt']) { const v = new URL(location.href).searchParams.get(k); if (v) u.searchParams.set(k, v); }
+      e.currentTarget.href = u.href;
+    });
     map.on('click', (e) => { if (!drawMode) identifyAt(e.latlng); });
     window.addEventListener('beforeprint', () => map.invalidateSize());
     window.addEventListener('afterprint', () => map.invalidateSize());
