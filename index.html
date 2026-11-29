@@ -103,6 +103,11 @@
       background: #2e75b6; color: #fff; border: 1px solid #fff; border-radius: 3px;
       padding: 1px 7px; font: bold 12px Arial, sans-serif; direction: ltr;
     }
+    .img-date {
+      background: rgba(255,255,255,.9); color: #1d2330; border-radius: 3px; padding: 1px 7px;
+      font: 11px Arial, sans-serif; white-space: nowrap;
+    }
+    .img-date:empty { display: none; }
     .parcel-label {
       background: rgba(0,0,0,.65); color: #fff; border: 0; box-shadow: none; font-weight: bold; font-size: 13px;
     }
@@ -207,6 +212,53 @@
       },
     });
     new ScaleRatio({ position: 'bottomleft' }).addTo(map);
+
+    // ---------- תאריך הצילום של תצ"א Esri (לפי מרכז המפה) ----------
+    const META_ROOT = 'https://metadata.maptiles.arcgis.com/arcgis/rest/services';
+    let metaService = null; // הגרסה העדכנית של שכבת המטא-דאטה (מתעדכנת אצל Esri כמה פעמים בשנה)
+    async function getMetaService() {
+      if (metaService) return metaService;
+      try {
+        const d = await (await fetch(`${META_ROOT}?f=json`)).json();
+        const names = (d.services || []).map((x) => x.name).filter((n) => /^World_Imagery_Metadata_\d{4}_r\d+$/.test(n)).sort();
+        metaService = names[names.length - 1];
+      } catch { /* נשתמש בגרסה ידועה */ }
+      metaService = metaService || 'World_Imagery_Metadata_2026_r11';
+      return metaService;
+    }
+    const ImageDate = L.Control.extend({
+      onAdd() { this._div = L.DomUtil.create('div', 'img-date'); return this._div; },
+    });
+    const imageDate = new ImageDate({ position: 'bottomleft' }).addTo(map);
+    let dateTimer = null, dateReq = 0;
+    async function updateImageDate() {
+      const box = imageDate._div;
+      if (!map.hasLayer(ortho)) { box.textContent = ''; return; }
+      const req = ++dateReq;
+      // שכבות המטא-דאטה לפי רמת זום: 18→5 (60 ס"מ), 17→6 ... ; התצ"א מוצגת עד רמה 18
+      const z = Math.min(Math.round(map.getZoom()), 18);
+      const layerId = Math.max(0, Math.min(13, 23 - z));
+      const c = map.getCenter();
+      try {
+        const svc = await getMetaService();
+        const qs = new URLSearchParams({
+          geometry: `${c.lng},${c.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+          spatialRel: 'esriSpatialRelIntersects', outFields: 'SRC_DATE2,SRC_RES', returnGeometry: 'false', f: 'json',
+        });
+        const d = await (await fetch(`${META_ROOT}/${svc}/MapServer/${layerId}/query?${qs}`)).json();
+        if (req !== dateReq) return; // הגיעה בקשה חדשה יותר
+        const a = d.features && d.features[0] && d.features[0].attributes;
+        if (!a || !a.SRC_DATE2) { box.textContent = ''; return; }
+        const dt = new Date(a.SRC_DATE2);
+        const res = a.SRC_RES ? (a.SRC_RES < 1 ? ` · ${Math.round(a.SRC_RES * 100)} ס״מ` : ` · ${a.SRC_RES} מ׳`) : '';
+        box.textContent = `📷 צילום: ${String(dt.getUTCMonth() + 1).padStart(2, '0')}/${dt.getUTCFullYear()}${res}`;
+        box.title = `תאריך צילום התצ״א במרכז המפה: ${dt.toLocaleDateString('he-IL', { timeZone: 'UTC' })}`;
+      } catch {
+        if (req === dateReq) box.textContent = '';
+      }
+    }
+    map.on('moveend baselayerchange', () => { clearTimeout(dateTimer); dateTimer = setTimeout(updateImageDate, 400); });
+    updateImageDate();
 
     // point = יעד נ"צ; me = המיקום שלי; destIsMe = החלקה המוצגת זוהתה מהמיקום שלי (אין יעד לניווט)
     const state = {
