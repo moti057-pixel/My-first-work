@@ -72,25 +72,30 @@
     button.me { background: transparent; color: var(--accent); border: 1px solid var(--border); }
     button:disabled { opacity: .6; cursor: wait; }
 
-    /* שורת תוצאה */
-    #result {
-      position: fixed; z-index: 1000; left: 50%; transform: translateX(-50%);
-      bottom: calc(28px + env(safe-area-inset-bottom));
-      max-width: calc(100vw - 24px);
-      background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 16px;
-      box-shadow: 0 4px 18px rgba(0,0,0,.25); padding: 8px 16px; font-size: .95rem;
-      display: none; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; text-align: center;
-    }
-    #result.show { display: flex; }
+    /* שורת תוצאה - בתוך תיבת החיפוש, כדי לא להסתיר את המפה */
+    #result { display: none; margin-top: 8px; font-size: .9rem; line-height: 1.45; }
+    #result.show { display: block; }
     #result.error { color: var(--error); }
-    #result a { color: var(--accent); text-decoration: none; white-space: nowrap; font-size: .85rem; }
-    #result a.nav-btn {
-      background: var(--accent); color: var(--accent-text); border-radius: 999px;
-      padding: 6px 14px; font-size: .9rem; font-weight: bold;
-    }
-    #result a.nav-btn.alt { background: transparent; color: var(--accent); border: 1.5px solid var(--accent); }
-    .nav-btns { display: inline-flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
     #result .coords { direction: ltr; unicode-bidi: isolate; color: var(--muted); font-size: .85rem; }
+
+    /* כפתורי ניווט ושיתוף - טור קטן בפינה */
+    .actions {
+      position: fixed; z-index: 1000; right: 10px;
+      bottom: calc(26px + env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 8px; align-items: stretch;
+    }
+    .actions[hidden], .act[hidden] { display: none; }
+    .act {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 44px; padding: 6px 12px; border-radius: 999px; text-decoration: none;
+      background: var(--panel); color: var(--accent); border: 1.5px solid var(--accent);
+      font: bold .85rem "Segoe UI", Arial, sans-serif; box-shadow: 0 2px 10px rgba(0,0,0,.3);
+    }
+    .act.primary { background: var(--accent); color: var(--accent-text); }
+
+    /* כפתור המיקום שלי: מעקב פעיל / מעקב בלי מרכוז */
+    button.me.tracking.following { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+    button.me.tracking:not(.following) { color: #1a73e8; border: 2px solid #1a73e8; }
 
     /* מפה */
     .north-arrow { background: rgba(255,255,255,.85); border-radius: 4px; padding: 2px; line-height: 0; }
@@ -110,7 +115,7 @@
     .point-label { font-weight: bold; }
     @media (max-width: 600px) {
       .searchbar { top: 8px; right: 8px; width: calc(100vw - 16px); padding: 8px; }
-      .leaflet-top { top: 112px; }
+      .leaflet-top { top: calc(var(--card-h, 104px) + 14px); }
       button.me .txt { display: none; }
     }
   </style>
@@ -133,11 +138,16 @@
         <input id="coordY" type="text" inputmode="decimal" dir="ltr" enterkeyhint="search"
           placeholder="667500" aria-label="Y - צפון (רשת ישראל) או קו רוחב" /></label>
       <button class="go" id="searchBtn" type="submit">איתור</button>
-      <button class="me" id="myLocBtn" type="button" title="המיקום שלי">📍<span class="txt"> המיקום שלי</span></button>
+      <button class="me" id="myLocBtn" type="button" title="מעקב אחרי המיקום שלי" aria-pressed="false">📍<span class="txt"> המיקום שלי</span></button>
     </form>
+    <div id="result" role="status" aria-live="polite"></div>
   </div>
 
-  <div id="result" role="status" aria-live="polite"></div>
+  <nav class="actions" id="actions" aria-label="ניווט ושיתוף" hidden>
+    <a class="act primary" id="actWaze" target="_blank" rel="noopener" aria-label="ניווט ב-Waze">🚗 Waze</a>
+    <a class="act" id="actGmaps" target="_blank" rel="noopener" aria-label="ניווט ב-Google Maps">🗺️ Google</a>
+    <a class="act" id="actShare" target="_blank" rel="noopener" aria-label="שיתוף בוואטסאפ">💬 שיתוף</a>
+  </nav>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
@@ -181,7 +191,7 @@
         return d;
       },
     });
-    new NorthArrow({ position: 'bottomright' }).addTo(map);
+    new NorthArrow({ position: 'topleft' }).addTo(map);
     const ScaleRatio = L.Control.extend({
       onAdd(m) {
         const d = L.DomUtil.create('div', 'scale-ratio');
@@ -199,7 +209,10 @@
     new ScaleRatio({ position: 'bottomleft' }).addTo(map);
 
     // point = יעד נ"צ; me = המיקום שלי; destIsMe = החלקה המוצגת זוהתה מהמיקום שלי (אין יעד לניווט)
-    const state = { gush: null, features: [], helkot: [], point: null, me: null, destIsMe: false, lastBase: '', lastErr: false };
+    const state = {
+      gush: null, features: [], helkot: [], point: null, me: null, destIsMe: false, lastBase: '', lastErr: false,
+      watchId: null, following: false, meMarker: null, meCircle: null, lastIdentify: null, identifying: false,
+    };
 
     const gushLayer = L.geoJSON(null, {
       style: { color: css('--gush'), weight: 2, fillOpacity: 0.05, dashArray: '6 4' },
@@ -211,6 +224,7 @@
           L.DomEvent.stopPropagation(e);
           setPoint(null);
           state.destIsMe = false;
+          setFollowing(false);
           showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false });
         });
       },
@@ -283,9 +297,6 @@
       if (state.point) u.searchParams.set('pt', `${state.point.lat.toFixed(6)},${state.point.lng.toFixed(6)}`);
       history.replaceState(null, '', u);
     }
-    // קישור לדף המלא (טבלאות ותשריט) עם אותם פרמטרים
-    const sheetLink = () => `<a href="index.html${location.search}">לתשריט ↗</a>`;
-
     // יעד לניווט: הנקודה שסומנה, אחרת מרכז החלקה/הגוש
     function navTarget() {
       if (state.point) return state.point;
@@ -294,17 +305,6 @@
       if (!layers.length) return null;
       if (layers.length === 1 && layers[0].getCenter) return layers[0].getCenter();
       return L.featureGroup(layers).getBounds().getCenter();
-    }
-    function wazeLink() {
-      const t = navTarget();
-      if (!t) return '';
-      const ll = `${t.lat.toFixed(6)},${t.lng.toFixed(6)}`;
-      const waze = `https://waze.com/ul?ll=${ll}&navigate=yes`;
-      // ללא origin - Google Maps מתחיל מהמיקום הנוכחי של המכשיר
-      const gmaps = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
-      return `<span class="nav-btns">` +
-        `<a class="nav-btn" href="${waze}" target="_blank" rel="noopener">🚗 ניווט ב-Waze</a>` +
-        `<a class="nav-btn alt" href="${gmaps}" target="_blank" rel="noopener">🗺️ ניווט ב-Google Maps</a></span>`;
     }
     function navInfo() {
       if (!state.me) return '';
@@ -316,7 +316,7 @@
       return `<span class="coords">📍 מרחק אווירי ממך: ${d}${acc}</span>`;
     }
     // שיתוף בוואטסאפ: היעד, ואם אין יעד - המיקום שלי
-    function whatsappLink() {
+    function whatsappUrl() {
       const dest = navTarget();
       const t = dest || (state.me ? L.latLng(state.me.lat, state.me.lng) : null);
       if (!t) return '';
@@ -335,13 +335,29 @@
         `Google Maps: https://www.google.com/maps/search/?api=1&query=${ll}`,
         `מפה: ${page.href}`,
       ].filter(Boolean);
-      return `<a class="nav-btn alt share" href="https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}" target="_blank" rel="noopener">💬 שיתוף בוואטסאפ</a>`;
+      return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
     }
-    const resultLinks = () => `${navInfo()} ${wazeLink()} ${whatsappLink()} ${sheetLink()}`;
-    // תוצאה ראשית + קישורי ניווט (נבנית מחדש כשהמיקום שלי מתעדכן)
+    // כפתורי הצד: Waze / Google Maps ליעד, שיתוף ליעד או למיקום שלי
+    function updateActions() {
+      const t = navTarget();
+      const ll = t ? `${t.lat.toFixed(6)},${t.lng.toFixed(6)}` : '';
+      const waze = $('actWaze'), gmaps = $('actGmaps'), share = $('actShare');
+      waze.hidden = gmaps.hidden = !t;
+      if (t) {
+        waze.href = `https://waze.com/ul?ll=${ll}&navigate=yes`;
+        // ללא origin - Google Maps מתחיל מהמיקום הנוכחי של המכשיר
+        gmaps.href = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
+      }
+      const wa = whatsappUrl();
+      share.hidden = !wa;
+      if (wa) share.href = wa;
+      $('actions').hidden = !t && !wa;
+    }
+    // תוצאה ראשית + מרחק מהמיקום שלי (מתעדכן בזמן מעקב)
     function showMain(base, isError = false) {
       state.lastBase = base; state.lastErr = isError;
-      showResult(`${base} ${resultLinks()}`, isError);
+      showResult(`${base} ${navInfo()}`, isError);
+      updateActions();
     }
 
     // ---------- שאילתות ----------
@@ -423,17 +439,24 @@
         .addTo(pointLayer);
     }
     function setMe(latlng, accuracy = 0) {
-      meLayer.clearLayers();
       state.me = { lat: latlng.lat, lng: latlng.lng, acc: accuracy };
-      if (accuracy) {
-        L.circle(latlng, { radius: accuracy, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(meLayer);
+      if (state.meMarker) { // עדכון במקום, בלי להבהב
+        state.meMarker.setLatLng(latlng);
+        state.meCircle.setLatLng(latlng).setRadius(accuracy || 0);
+        return;
       }
-      L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1, interactive: false })
+      state.meCircle = L.circle(latlng, { radius: accuracy || 0, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(meLayer);
+      state.meMarker = L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1, interactive: false })
         .bindTooltip('המיקום שלי', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
         .addTo(meLayer);
     }
+    function clearMe() {
+      meLayer.clearLayers();
+      Object.assign(state, { me: null, meMarker: null, meCircle: null, lastIdentify: null });
+    }
     async function locatePoint(latlng) {
       state.destIsMe = false;
+      setFollowing(false);
       setPoint(latlng);
       fillCoordFields(latlng);
       map.setView(latlng, 18);
@@ -458,42 +481,113 @@
         showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
       }
     }
-    // המיקום שלי: אם כבר יש יעד - מציגים את שניהם, מרחק וניווט; אחרת מזהים את החלקה שבה אני נמצא
-    async function onMyLocation(latlng, accuracy) {
-      setMe(latlng, accuracy);
-      if (navTarget()) {
-        const b = L.latLngBounds([latlng, navTarget()]);
-        map.fitBounds(b, { padding: [80, 80], maxZoom: 18 });
-        showMain(state.lastBase, state.lastErr);
-        return;
-      }
-      map.setView(latlng, 18);
-      showResult('מזהה את הגוש והחלקה שבהם אתה נמצא…');
+    // ---------- מעקב מיקום (GPS) ----------
+    // הקשה 1: מפעיל מעקב ומרכז את המפה עליי. גרירת המפה מפסיקה רק את המרכוז (הנקודה ממשיכה לזוז).
+    // הקשה כשהמרכוז כבוי: חוזר למיקום שלי. הקשה כשהמרכוז פעיל: עוצר את המעקב.
+    const meBtn = $('myLocBtn');
+    function updateMeBtn() {
+      const tracking = state.watchId !== null;
+      meBtn.classList.toggle('tracking', tracking);
+      meBtn.classList.toggle('following', tracking && state.following);
+      meBtn.setAttribute('aria-pressed', String(tracking));
+      meBtn.title = !tracking ? 'מעקב אחרי המיקום שלי'
+        : state.following ? 'מעקב פעיל – הקשה לעצירה' : 'חזרה למיקום שלי';
+    }
+    function setFollowing(on) { state.following = on; updateMeBtn(); }
+
+    async function identifyMyParcel(latlng, quiet = false) {
+      if (state.identifying) return;
+      state.identifying = true;
+      state.lastIdentify = latlng;
+      if (!quiet) showResult('מזהה את הגוש והחלקה שבהם אתה נמצא…');
       try {
         const data = await queryParcels({
           geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
           spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'false',
         });
+        if (navTarget() && !state.destIsMe) return; // בינתיים נבחר יעד
         const f = data.features && data.features[0];
-        if (!f) { showMain(`<span class="coords">${ltr(toITM(latlng).join(' / '))}</span> · לא נמצאה חלקה רשומה במיקומך`); return; }
+        if (!f) {
+          parcelLayer.clearLayers();
+          showMain(`<span class="coords">${ltr(toITM(latlng).join(' / '))}</span> · לא נמצאה חלקה רשומה במיקומך`);
+          return;
+        }
         state.destIsMe = true;
         await showParcels(f.properties.GUSH_NUM, [Number(f.properties.PARCEL)], { fit: false, prefix: 'אתה נמצא ב' });
       } catch (err) {
         console.error(err);
-        showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
+        if (!quiet) showResult(`לא ניתן לזהות חלקה: ${err.message}`, true);
+      } finally {
+        state.identifying = false;
       }
     }
-    function locateMe() {
+
+    function onFix(pos) {
+      const latlng = L.latLng(pos.coords.latitude, pos.coords.longitude);
+      const first = !state.me;
+      setMe(latlng, pos.coords.accuracy);
+      if (first) {
+        if (navTarget()) { // יש יעד: מציגים את שניהם
+          map.fitBounds(L.latLngBounds([latlng, navTarget()]), { padding: [80, 80], maxZoom: 18 });
+          setFollowing(false);
+          showMain(state.lastBase, state.lastErr);
+        } else {
+          map.setView(latlng, Math.max(map.getZoom(), 17));
+          setFollowing(true);
+          identifyMyParcel(latlng);
+        }
+        return;
+      }
+      if (state.following) map.panTo(latlng, { animate: true });
+      // בלי יעד: כשזזים יותר מ-25 מ׳ מזהים מחדש את החלקה שבה אני נמצא
+      if ((state.destIsMe || !navTarget()) && (!state.lastIdentify || state.lastIdentify.distanceTo(latlng) > 25)) {
+        identifyMyParcel(latlng, true);
+      } else if (state.lastBase) {
+        showMain(state.lastBase, state.lastErr); // עדכון המרחק
+      } else {
+        updateActions();
+      }
+    }
+    function onFixError(err) {
+      if (err.code === 1) {
+        stopTracking();
+        showResult('הגישה למיקום נחסמה. יש לאשר גישה למיקום בהגדרות הדפדפן.', true);
+      } else if (!state.me) {
+        showResult(err.code === 3 ? 'ממתין לאות GPS…' : 'לא ניתן לקבל מיקום כרגע. ממשיך לנסות…', true);
+      }
+    }
+    function startTracking() {
       if (!navigator.geolocation) { showResult('הדפדפן לא תומך באיתור מיקום', true); return; }
       showResult('מאתר את המיקום שלך…');
-      navigator.geolocation.getCurrentPosition(
-        (pos) => onMyLocation(L.latLng(pos.coords.latitude, pos.coords.longitude), pos.coords.accuracy),
-        (err) => showResult(err.code === 1 ? 'הגישה למיקום נחסמה. יש לאשר גישה למיקום בהגדרות הדפדפן.'
-          : err.code === 3 ? 'איתור המיקום לקח יותר מדי זמן. נסו שוב.' : 'לא ניתן לקבל מיקום כרגע.', true),
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-      );
+      state.watchId = navigator.geolocation.watchPosition(onFix, onFixError,
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+      setFollowing(true);
     }
-
+    function stopTracking() {
+      if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
+      state.watchId = null;
+      const wasMe = state.destIsMe;
+      clearMe();
+      setFollowing(false);
+      if (wasMe) { // החלקה שבה עמדתי אינה יעד - מנקים
+        state.destIsMe = false;
+        parcelLayer.clearLayers(); gushLayer.clearLayers();
+        Object.assign(state, { gush: null, features: [], helkot: [], lastBase: '' });
+        resultEl.innerHTML = ''; resultEl.classList.remove('show');
+        updateUrl();
+      }
+      if (state.lastBase) showMain(state.lastBase, state.lastErr); else updateActions();
+    }
+    function onMeButton() {
+      if (state.watchId === null) { startTracking(); return; }
+      if (!state.following && state.me) {
+        setFollowing(true);
+        map.setView(L.latLng(state.me.lat, state.me.lng), Math.max(map.getZoom(), 17));
+        return;
+      }
+      stopTracking();
+    }
+    map.on('dragstart', () => { if (state.following) setFollowing(false); });
 
     // שתי רובריקות נ"צ: X (מזרח / קו אורך) ו-Y (צפון / קו רוחב)
     const coordX = $('coordX'), coordY = $('coordY');
@@ -538,6 +632,7 @@
           if (!gushInput.value) throw new Error('יש להזין מספר גוש');
           setPoint(null);
           state.destIsMe = false;
+          setFollowing(false);
           showParcels(gushInput.value, parseHelkot(helkaInput.value));
         }
         document.activeElement && document.activeElement.blur(); // סגירת המקלדת בטלפון
@@ -545,7 +640,11 @@
         showResult(err.message, true);
       }
     });
-    $('myLocBtn').addEventListener('click', locateMe);
+    meBtn.addEventListener('click', onMeButton);
+    // בטלפון: הפקדים של המפה מתחת לתיבת החיפוש (שגובהה משתנה)
+    const card = document.querySelector('.searchbar');
+    const syncCardH = () => document.documentElement.style.setProperty('--card-h', `${card.offsetHeight}px`);
+    new ResizeObserver(syncCardH).observe(card); syncCardH();
     map.on('click', (e) => locatePoint(e.latlng));
 
     // פתיחה מקישור: ?gush=&helka=&pt=
