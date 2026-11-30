@@ -103,6 +103,44 @@
       background: #2e75b6; color: #fff; border: 1px solid #fff; border-radius: 3px;
       padding: 1px 7px; font: bold 12px Arial, sans-serif; direction: ltr;
     }
+    /* חלון שכבות */
+    .layers-ctl { background: var(--panel); color: var(--text); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+    .layers-ctl > button {
+      width: 44px; height: 44px; border: 0; background: transparent; font-size: 22px; cursor: pointer; border-radius: 8px;
+    }
+    .layers-panel {
+      display: none; width: min(300px, calc(100vw - 80px)); overflow-y: auto;
+      max-height: calc(100vh - var(--card-h, 104px) - 150px); max-height: calc(100dvh - var(--card-h, 104px) - 150px);
+      padding: 10px 12px; font: 14px "Segoe UI", Arial, sans-serif; direction: rtl; text-align: right;
+    }
+    .layers-ctl.open > button { display: none; }
+    body.layers-open .actions { display: none; } /* כשחלון השכבות פתוח - לא להסתיר אותו בכפתורים */
+    .layers-ctl.open .layers-panel { display: block; }
+    .layers-panel h4 { margin: 10px 0 4px; font-size: .8rem; color: var(--muted); font-weight: bold; }
+    .layers-panel h4:first-of-type { margin-top: 0; }
+    .layers-panel label { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+    .layers-panel input[type=radio], .layers-panel input[type=checkbox] { width: 18px; height: 18px; margin: 0; flex: none; }
+    .layers-panel .src { color: var(--muted); font-size: .75rem; }
+    .layers-panel .note { color: var(--muted); font-size: .75rem; padding: 0 26px 4px 0; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; }
+    .panel-head b { font-size: .95rem; }
+    .panel-close { border: 0; background: transparent; font-size: 20px; cursor: pointer; color: var(--muted); padding: 0 4px; }
+    .file-row { display: flex; align-items: center; gap: 6px; }
+    .file-row label { flex: 1; min-width: 0; }
+    .file-row label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-row .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+    .file-del { border: 0; background: transparent; color: var(--error); font-size: 16px; cursor: pointer; padding: 4px; }
+    .add-file {
+      width: 100%; margin-top: 6px; padding: 8px; border: 1.5px dashed var(--accent); border-radius: 8px;
+      background: transparent; color: var(--accent); font: bold .85rem "Segoe UI", Arial, sans-serif; cursor: pointer;
+    }
+    .info-pop { direction: rtl; text-align: right; font: 13px "Segoe UI", Arial, sans-serif; max-height: 45vh; overflow-y: auto; }
+    .info-pop h5 { margin: 6px 0 2px; font-size: .8rem; color: #5f6b7d; }
+    .info-pop .item { padding: 3px 0; border-bottom: 1px solid #eee; }
+    .info-pop .item:last-child { border-bottom: 0; }
+    .info-pop table { border-collapse: collapse; }
+    .info-pop td { padding: 1px 4px; border-bottom: 1px solid #eee; vertical-align: top; }
+    .info-pop td:first-child { color: #5f6b7d; white-space: nowrap; }
     .img-date {
       background: rgba(255,255,255,.9); color: #1d2330; border-radius: 3px; padding: 1px 7px;
       font: 11px Arial, sans-serif; white-space: nowrap;
@@ -156,6 +194,7 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.2/proj4.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/shpjs/4.0.4/shp.min.js"></script>
   <script>
     const PARCELS_URL =
       'https://services8.arcgis.com/JcXY3lLZni6BK4El/arcgis/rest/services/' +
@@ -183,7 +222,246 @@
     const streets = L.tileLayer(
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
       { maxZoom: 20, maxNativeZoom: 18, attribution: 'Esri' });
-    L.control.layers({ 'תצ״א': ortho, 'מפת רחובות': streets }, { 'שמות ויישובים': labels }, { position: 'topleft' }).addTo(map);
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap' });
+    const roads = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 20, maxNativeZoom: 18 });
+
+    // שכבה דינמית משרת ArcGIS (תמונה לפי התצוגה) - לשכבות מנהל התכנון
+    map.createPane('planning').style.zIndex = 350; // מתחת לגבולות החלקות והסימונים
+    const DynamicLayer = L.Layer.extend({
+      initialize(url, layerIds, opts = {}) { this._url = url; this._ids = layerIds; this._opts = opts; },
+      onAdd(m) { this._map = m; m.on('moveend', this._update, this); this._update(); },
+      onRemove(m) {
+        m.off('moveend', this._update, this);
+        if (this._ov) m.removeLayer(this._ov);
+        if (this._next) m.removeLayer(this._next);
+        this._ov = this._next = null;
+      },
+      _update() {
+        const m = this._map;
+        if (!m) return;
+        if (m.getZoom() < (this._opts.minZoom || 0)) { if (this._ov) { m.removeLayer(this._ov); this._ov = null; } return; }
+        const b = m.getBounds(), size = m.getSize(), r = Math.min(window.devicePixelRatio || 1, 2);
+        const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
+        const url = `${this._url}/export?bbox=${sw.x},${sw.y},${ne.x},${ne.y}&bboxSR=3857&imageSR=3857` +
+          `&size=${Math.round(size.x * r)},${Math.round(size.y * r)}&dpi=${Math.round(96 * r)}` +
+          `&format=png32&transparent=true&layers=show:${this._ids}&f=image`;
+        if (this._next) m.removeLayer(this._next);
+        const ov = L.imageOverlay(url, b, { opacity: 0, pane: 'planning', interactive: false });
+        this._next = ov;
+        ov.once('load', () => {
+          if (this._next !== ov) return;
+          if (this._ov) m.removeLayer(this._ov);
+          ov.setOpacity(this._opts.opacity ?? 1);
+          this._ov = ov; this._next = null;
+        });
+        ov.addTo(m);
+      },
+    });
+    const XPLAN = 'https://ags.iplan.gov.il/arcgisiplan/rest/services/PlanningPublic/Xplan/MapServer';
+    const plansLayer = new DynamicLayer(XPLAN, '1', { minZoom: 14, opacity: 0.9 });
+    const plotsLayer = new DynamicLayer(XPLAN, '4', { minZoom: 15, opacity: 0.55 });
+
+    const BASES = {
+      ortho: { name: 'תצ״א', src: 'Esri', layer: ortho },
+      streets: { name: 'מפת רחובות', src: 'Esri', layer: streets },
+      osm: { name: 'מפת רחובות מפורטת', src: 'OpenStreetMap', layer: osm },
+    };
+    const OVERLAYS = {
+      labels: { name: 'שמות ויישובים', src: 'Esri', layer: labels },
+      roads: { name: 'כבישים', src: 'Esri', layer: roads },
+      plans: { name: 'תוכניות (קווים כחולים)', src: 'מנהל התכנון', layer: plansLayer, note: 'מוצג בהגדלה לרמת שכונה (קנ״מ 1:25,000 ומטה)' },
+      plots: { name: 'מגרשים וייעודי קרקע', src: 'מנהל התכנון', layer: plotsLayer, note: 'מוצג בהגדלה לרמת רחוב (קנ״מ 1:10,000 ומטה)' },
+    };
+    const LS_KEY = 'parcel-map-layers';
+    const lsLoad = () => { try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch { return {}; } };
+    const lsSave = (v) => { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch { /* חסום */ } };
+    const layerPrefs = Object.assign({ base: 'ortho', on: ['labels'] }, lsLoad());
+    function setBase(key) {
+      Object.values(BASES).forEach((b) => map.removeLayer(b.layer));
+      (BASES[key] || BASES.ortho).layer.addTo(map).bringToBack();
+      layerPrefs.base = key; lsSave(layerPrefs);
+      map.fire('baselayerchange');
+    }
+    function setOverlay(key, on) {
+      const o = OVERLAYS[key];
+      if (on) o.layer.addTo(map); else map.removeLayer(o.layer);
+      layerPrefs.on = Object.keys(OVERLAYS).filter((k) => map.hasLayer(OVERLAYS[k].layer));
+      lsSave(layerPrefs);
+    }
+    map.removeLayer(ortho); map.removeLayer(labels);
+    setBase(layerPrefs.base in BASES ? layerPrefs.base : 'ortho');
+    Object.keys(OVERLAYS).forEach((k) => { if (layerPrefs.on.includes(k)) OVERLAYS[k].layer.addTo(map); });
+
+    // ---------- קבצי Shapefile / GeoJSON (נטענים רק בדפדפן, לא נשלחים לשום שרת) ----------
+    const fileLayers = []; // {id, name, layer, color, count}
+    const FILE_COLORS = ['#ff7f0e', '#d62728', '#9467bd', '#e377c2', '#17becf', '#bcbd22'];
+    const escHtml = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    function propsTable(props) {
+      const rows = Object.entries(props || {}).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object').slice(0, 30);
+      if (!rows.length) return '<i>אין מאפיינים</i>';
+      return `<table>${rows.map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${escHtml(v)}</td></tr>`).join('')}</table>`;
+    }
+    // GeoJSON בקואורדינטות רשת ישראל -> WGS84
+    function maybeFromITM(gj) {
+      let sample = null;
+      (function find(c) { if (sample) return; if (typeof c[0] === 'number') { sample = c; return; } c.forEach(find); })(
+        (gj.features || [gj]).map((f) => (f.geometry || f).coordinates).filter(Boolean));
+      if (!sample || Math.abs(sample[0]) < 1000) return gj;
+      const conv = (c) => (typeof c[0] === 'number' ? proj4('ITM', 'EPSG:4326', c.slice(0, 2)) : c.map(conv));
+      (gj.features || [gj]).forEach((f) => { const g = f.geometry || f; if (g && g.coordinates) g.coordinates = conv(g.coordinates); });
+      return gj;
+    }
+    function addFileLayer(gj, name) {
+      const color = FILE_COLORS[fileLayers.length % FILE_COLORS.length];
+      const layer = L.geoJSON(gj, {
+        style: { color, weight: 3, fillColor: color, fillOpacity: 0.15 },
+        pointToLayer: (f, ll) => L.circleMarker(ll, { radius: 6, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }),
+        onEachFeature: (f, l) => l.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          L.popup({ maxWidth: 300 }).setLatLng(e.latlng)
+            .setContent(`<div class="info-pop"><h5>${escHtml(name)}</h5>${propsTable(f.properties)}</div>`).openOn(map);
+        }),
+      }).addTo(map);
+      const count = layer.getLayers().length;
+      fileLayers.push({ id: Date.now() + Math.random(), name, layer, color, count });
+      if (count) map.fitBounds(layer.getBounds(), { padding: [40, 40], maxZoom: 18 });
+      return count;
+    }
+    async function importFile(file) {
+      const lower = file.name.toLowerCase();
+      if (file.size > 30 * 1024 * 1024) throw new Error('הקובץ גדול מדי (עד 30MB)');
+      if (lower.endsWith('.zip')) {
+        if (!window.shp) throw new Error('ספריית Shapefile לא נטענה');
+        const res = await shp(await file.arrayBuffer());
+        const list = Array.isArray(res) ? res : [res];
+        let total = 0;
+        for (const gj of list) total += addFileLayer(gj, list.length > 1 ? `${file.name} · ${gj.fileName || ''}` : file.name);
+        return total;
+      }
+      if (lower.endsWith('.geojson') || lower.endsWith('.json')) {
+        return addFileLayer(maybeFromITM(JSON.parse(await file.text())), file.name);
+      }
+      if (lower.endsWith('.shp')) throw new Error('יש לדחוס ל-zip את כל קבצי השכבה (shp, shx, dbf, prj) ולהעלות את ה-zip');
+      throw new Error('סוג קובץ לא נתמך. אפשר Shapefile בקובץ zip או GeoJSON');
+    }
+
+    // ---------- חלון השכבות ----------
+    const LayersPanel = L.Control.extend({
+      onAdd() {
+        const box = L.DomUtil.create('div', 'layers-ctl');
+        L.DomEvent.disableClickPropagation(box); L.DomEvent.disableScrollPropagation(box);
+        // הפאנל נבנה מחדש אחרי לחיצה - לא לתת ללחיצה להגיע למפה (היא הייתה סוגרת אותו ומסמנת נקודה)
+        L.DomEvent.on(box, 'click', L.DomEvent.stopPropagation);
+        box.innerHTML = `<button type="button" title="שכבות" aria-label="שכבות">🗂️</button><div class="layers-panel"></div>`;
+        box.querySelector('button').addEventListener('click', () => this.open(true));
+        this._box = box;
+        return box;
+      },
+      open(on) {
+        this._box.classList.toggle('open', on);
+        document.body.classList.toggle('layers-open', on);
+        if (on) this.render();
+      },
+      render() {
+        const p = this._box.querySelector('.layers-panel');
+        const radio = (k, b) => `<label><input type="radio" name="base" value="${k}" ${map.hasLayer(b.layer) ? 'checked' : ''}/>
+          <span>${b.name} <span class="src">· ${b.src}</span></span></label>`;
+        const check = (k, o) => `<label><input type="checkbox" data-ov="${k}" ${map.hasLayer(o.layer) ? 'checked' : ''}/>
+          <span>${o.name} <span class="src">· ${o.src}</span></span></label>${o.note && map.hasLayer(o.layer) ? `<div class="note">${o.note}</div>` : ''}`;
+        const files = fileLayers.map((f) => `<div class="file-row">
+          <label><input type="checkbox" data-file="${f.id}" ${map.hasLayer(f.layer) ? 'checked' : ''}/>
+          <i class="swatch" style="background:${f.color}"></i><span title="${escHtml(f.name)}">${escHtml(f.name)} (${f.count})</span></label>
+          <button type="button" class="file-del" data-del="${f.id}" aria-label="הסרת ${escHtml(f.name)}">✕</button></div>`).join('');
+        p.innerHTML = `<div class="panel-head"><b>שכבות</b><button type="button" class="panel-close" aria-label="סגירה">✕</button></div>
+          <h4>מפת רקע</h4>${Object.entries(BASES).map(([k, b]) => radio(k, b)).join('')}
+          <h4>שכבות על המפה</h4>${Object.entries(OVERLAYS).map(([k, o]) => check(k, o)).join('')}
+          <h4>קבצים שלי</h4>${files || '<div class="note" style="padding:0">הקבצים נטענים רק במכשיר שלך ולא נשמרים אחרי סגירת הדף.</div>'}
+          <button type="button" class="add-file">+ הוספת Shapefile (zip) / GeoJSON</button>
+          <input type="file" accept=".zip,.geojson,.json,.shp" multiple hidden />`;
+        p.querySelector('.panel-close').onclick = () => this.open(false);
+        p.querySelectorAll('input[name=base]').forEach((i) => { i.onchange = () => setBase(i.value); });
+        p.querySelectorAll('input[data-ov]').forEach((i) => { i.onchange = () => { setOverlay(i.dataset.ov, i.checked); this.render(); }; });
+        p.querySelectorAll('input[data-file]').forEach((i) => {
+          i.onchange = () => { const f = fileLayers.find((x) => String(x.id) === i.dataset.file); if (f) (i.checked ? f.layer.addTo(map) : map.removeLayer(f.layer)); };
+        });
+        p.querySelectorAll('[data-del]').forEach((b) => {
+          b.onclick = () => {
+            const i = fileLayers.findIndex((x) => String(x.id) === b.dataset.del);
+            if (i >= 0) { map.removeLayer(fileLayers[i].layer); fileLayers.splice(i, 1); }
+            this.render();
+          };
+        });
+        const input = p.querySelector('input[type=file]');
+        p.querySelector('.add-file').onclick = () => input.click();
+        input.onchange = async () => {
+          for (const file of input.files) {
+            try {
+              showResult(`טוען את ${escHtml(file.name)}…`);
+              const n = await importFile(file);
+              showResult(`נטען ${escHtml(file.name)}: ${n} ישויות`);
+            } catch (err) {
+              console.error(err);
+              showResult(`לא ניתן לטעון את ${escHtml(file.name)}: ${escHtml(err.message)}`, true);
+            }
+          }
+          this.render();
+        };
+      },
+    });
+    const layersPanel = new LayersPanel({ position: 'topleft' }).addTo(map);
+    map.on('click', () => layersPanel.open(false));
+
+    // ---------- זיהוי תוכניות ומגרשים בלחיצה ----------
+    function jsonp(url, timeoutMs = 15000) {
+      return new Promise((resolve, reject) => {
+        const cb = `__jp${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+        const sc = document.createElement('script');
+        const done = () => { delete window[cb]; sc.remove(); clearTimeout(t); };
+        const t = setTimeout(() => { done(); reject(new Error('timeout')); }, timeoutMs);
+        window[cb] = (d) => { done(); resolve(d); };
+        sc.onerror = () => { done(); reject(new Error('network')); };
+        sc.src = `${url}${url.includes('?') ? '&' : '?'}callback=${cb}`;
+        document.head.appendChild(sc);
+      });
+    }
+    function queryXplan(layerId, latlng, fields) {
+      const qs = new URLSearchParams({
+        geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+        spatialRel: 'esriSpatialRelIntersects', outFields: fields, returnGeometry: 'false', f: 'json',
+      });
+      return jsonp(`${XPLAN}/${layerId}/query?${qs}`).then((d) => (d.features || []).map((f) => f.attributes));
+    }
+    async function identifyPlanning(latlng) {
+      const wantPlans = map.hasLayer(plansLayer) && map.getZoom() >= 14;
+      const wantPlots = map.hasLayer(plotsLayer) && map.getZoom() >= 15;
+      if (!wantPlans && !wantPlots) return;
+      const [plans, plots] = await Promise.all([
+        wantPlans ? queryXplan(1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc').catch(() => null) : [],
+        wantPlots ? queryXplan(4, latlng, 'num,mavat_name,pl_number,pl_name,legal_area').catch(() => null) : [],
+      ]);
+      let html = '';
+      if (wantPlots) {
+        html += '<h5>מגרשים וייעודי קרקע</h5>';
+        if (plots === null) html += '<div class="item">לא ניתן לטעון</div>';
+        else if (!plots.length) html += '<div class="item">אין מגרש בנקודה</div>';
+        else html += plots.slice(0, 4).map((a) => `<div class="item"><b>מגרש ${escHtml(a.num || '—')}</b> · ${escHtml(a.mavat_name || '')}` +
+          `${a.legal_area ? ` · ${Math.round(a.legal_area).toLocaleString('he-IL')} מ״ר` : ''}<br><span class="src">תכנית ${escHtml(a.pl_number || '')}</span></div>`).join('');
+      }
+      if (wantPlans) {
+        html += '<h5>תוכניות בנקודה</h5>';
+        if (plans === null) html += '<div class="item">לא ניתן לטעון</div>';
+        else if (!plans.length) html += '<div class="item">אין תוכנית בנקודה</div>';
+        else html += plans.slice(0, 8).map((a) => `<div class="item"><b>${escHtml(a.pl_number || '')}</b> ${escHtml((a.pl_name || '').slice(0, 70))}` +
+          `<br><span class="src">${escHtml(a.internet_short_status || a.station_desc || '')}</span>` +
+          `${a.pl_url ? ` · <a href="${escHtml(a.pl_url)}" target="_blank" rel="noopener">מבא״ת ↗</a>` : ''}</div>`).join('') +
+          (plans.length > 8 ? `<div class="item src">ועוד ${plans.length - 8} תוכניות</div>` : '');
+      }
+      L.popup({ maxWidth: 320, autoPanPaddingTopLeft: [10, 140] }).setLatLng(latlng)
+        .setContent(`<div class="info-pop">${html}</div>`).openOn(map);
+    }
     L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
 
     const NorthArrow = L.Control.extend({
@@ -215,16 +493,15 @@
 
     // ---------- תאריך הצילום של תצ"א Esri (לפי מרכז המפה) ----------
     const META_ROOT = 'https://metadata.maptiles.arcgis.com/arcgis/rest/services';
-    let metaService = null; // הגרסה העדכנית של שכבת המטא-דאטה (מתעדכנת אצל Esri כמה פעמים בשנה)
-    async function getMetaService() {
-      if (metaService) return metaService;
-      try {
-        const d = await (await fetch(`${META_ROOT}?f=json`)).json();
+    // הגרסה העדכנית של שכבת המטא-דאטה (מתעדכנת אצל Esri כמה פעמים בשנה).
+    // השרת לא מאפשר תמיד fetch מאתר אחר (CORS), ולכן הפניות אליו ב-JSONP.
+    let metaService = null, metaServicePromise = null;
+    function getMetaService() {
+      metaServicePromise = metaServicePromise || jsonp(`${META_ROOT}?f=json`).then((d) => {
         const names = (d.services || []).map((x) => x.name).filter((n) => /^World_Imagery_Metadata_\d{4}_r\d+$/.test(n)).sort();
-        metaService = names[names.length - 1];
-      } catch { /* נשתמש בגרסה ידועה */ }
-      metaService = metaService || 'World_Imagery_Metadata_2026_r11';
-      return metaService;
+        return names[names.length - 1];
+      }).catch(() => null).then((n) => (metaService = n || 'World_Imagery_Metadata_2026_r11'));
+      return metaServicePromise;
     }
     const ImageDate = L.Control.extend({
       onAdd() { this._div = L.DomUtil.create('div', 'img-date'); return this._div; },
@@ -245,7 +522,7 @@
           geometry: `${c.lng},${c.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
           spatialRel: 'esriSpatialRelIntersects', outFields: 'SRC_DATE2,SRC_RES', returnGeometry: 'false', f: 'json',
         });
-        const d = await (await fetch(`${META_ROOT}/${svc}/MapServer/${layerId}/query?${qs}`)).json();
+        const d = await jsonp(`${META_ROOT}/${svc}/MapServer/${layerId}/query?${qs}`);
         if (req !== dateReq) return; // הגיעה בקשה חדשה יותר
         const a = d.features && d.features[0] && d.features[0].attributes;
         if (!a || !a.SRC_DATE2) { box.textContent = ''; return; }
@@ -257,8 +534,14 @@
         if (req === dateReq) box.textContent = '';
       }
     }
-    map.on('moveend baselayerchange', () => { clearTimeout(dateTimer); dateTimer = setTimeout(updateImageDate, 400); });
-    updateImageDate();
+    // רק אחרי שהדף סיים להיטען - שבקשה איטית לשרת של Esri לא תעכב את טעינת הדף
+    const scheduleImageDate = () => {
+      clearTimeout(dateTimer);
+      if (document.readyState !== 'complete') return;
+      dateTimer = setTimeout(updateImageDate, 400);
+    };
+    map.on('moveend baselayerchange', scheduleImageDate);
+    window.addEventListener('load', scheduleImageDate);
 
     // point = יעד נ"צ; me = המיקום שלי; destIsMe = החלקה המוצגת זוהתה מהמיקום שלי (אין יעד לניווט)
     const state = {
@@ -697,7 +980,7 @@
     const card = document.querySelector('.searchbar');
     const syncCardH = () => document.documentElement.style.setProperty('--card-h', `${card.offsetHeight}px`);
     new ResizeObserver(syncCardH).observe(card); syncCardH();
-    map.on('click', (e) => locatePoint(e.latlng));
+    map.on('click', (e) => { locatePoint(e.latlng); identifyPlanning(e.latlng); });
 
     // פתיחה מקישור: ?gush=&helka=&pt=
     const params = new URLSearchParams(location.search);
