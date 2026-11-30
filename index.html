@@ -247,7 +247,8 @@
         const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
         const url = `${this._url}/export?bbox=${sw.x},${sw.y},${ne.x},${ne.y}&bboxSR=3857&imageSR=3857` +
           `&size=${Math.round(size.x * r)},${Math.round(size.y * r)}&dpi=${Math.round(96 * r)}` +
-          `&format=png32&transparent=true&layers=show:${this._ids}&f=image`;
+          `&format=png32&transparent=true&f=image` +
+          (this._opts.dynamic ? `&dynamicLayers=${encodeURIComponent(JSON.stringify(this._opts.dynamic))}` : `&layers=show:${this._ids}`);
         if (this._next) m.removeLayer(this._next);
         const ov = L.imageOverlay(url, b, { opacity: 0, pane: 'planning', interactive: false });
         this._next = ov;
@@ -262,7 +263,34 @@
     });
     const XPLAN = 'https://ags.iplan.gov.il/arcgisiplan/rest/services/PlanningPublic/Xplan/MapServer';
     const plansLayer = new DynamicLayer(XPLAN, '1', { minZoom: 14, opacity: 0.9 });
-    const plotsLayer = new DynamicLayer(XPLAN, '4', { minZoom: 15, opacity: 0.55 });
+    // מגרשים: רק תוכניות מאושרות מקומיות (בלי תמ"א/תת"ל ובלי "ייעוד עפ"י תכנית מאושרת אחרת"), עם קו מתאר ומספר מגרש.
+    // הנוסח NOT(... OR ...) נבחר כי שרת מנהל התכנון חוסם בקשות עם "= ... AND" (חומת אש), ויש מגבלת אורך של כ-1000 תווים.
+    const PLOT_WHERE = 'NOT (station <> 3010 OR mavat_code IN (995) OR mp_id > 90000000000)';
+    const lineSym = (rgb, w = 1.3, dash = false) => ({ type: 'esriSFS', style: 'esriSFSNull', outline: { type: 'esriSLS', style: dash ? 'esriSLSDash' : 'esriSLSSolid', color: [...rgb, 255], width: w } });
+    const labelInfo = (field, rgb, size = 11) => [{
+      labelExpression: `[${field}]`, labelPlacement: 'esriServerPolygonPlacementAlwaysHorizontal',
+      symbol: { type: 'esriTS', color: [...rgb, 255], haloColor: [255, 255, 255, 255], haloSize: 1.5, font: { family: 'Arial', size, weight: 'bold' } },
+    }];
+    const dynLines = (id, src, rgb, field, where, { w = 1.3, dash = false } = {}) => [{
+      id, source: { type: 'mapLayer', mapLayerId: src }, ...(where ? { definitionExpression: where } : {}),
+      drawingInfo: {
+        renderer: { type: 'simple', symbol: lineSym(rgb, w, dash) },
+        ...(field ? { showLabels: true, labelingInfo: labelInfo(field, rgb.map((c) => Math.round(c * 0.6))) } : { showLabels: false }),
+      },
+    }];
+    const plotsLayer = L.layerGroup([
+      new DynamicLayer(XPLAN, null, { minZoom: 15, opacity: 0.45, dynamic: [{ id: 4, source: { type: 'mapLayer', mapLayerId: 4 }, definitionExpression: PLOT_WHERE }] }),
+      new DynamicLayer(XPLAN, null, { minZoom: 16, opacity: 1, dynamic: dynLines(104, 4, [110, 0, 110], 'num', PLOT_WHERE) }),
+    ]);
+
+    // גבולות מנהליים (משרד הפנים / מנהל התכנון) - שירות "רצף גבולות" של מנהל התכנון
+    const GVUL = 'https://ags.iplan.gov.il/arcgisiplan/rest/services/PlanningPublic/gvulot_retzef/MapServer';
+    // סגנונות שונים כי בערים הגבולות של שלוש השכבות חופפים: רשות - כחול עבה, ועדה - כתום מקווקו, ועד - אדום דק.
+    // שם הוועדה מוצג רק בחלון שנפתח בלחיצה, כדי שהשמות לא יעלו זה על זה.
+    const muniLayer = new DynamicLayer(GVUL, null, { minZoom: 9, dynamic: dynLines(101, 1, [0, 90, 220], 'Muni_Heb', null, { w: 2.5 }) });
+    const VAAD_WHERE = "NOT (Vaad_Heb = ' ' OR Vaad_Heb IS NULL OR Vaad_Heb = 'שטח כללי')"; // רק ועדים בפועל (לא ערים ולא "שטח כללי")
+    const vaadLayer = new DynamicLayer(GVUL, null, { minZoom: 11, dynamic: dynLines(102, 2, [210, 0, 0], 'Vaad_Heb', VAAD_WHERE, { w: 1 }) });
+    const mtLayer = new DynamicLayer(GVUL, null, { minZoom: 9, dynamic: dynLines(103, 3, [235, 140, 0], null, null, { w: 2, dash: true }) });
 
     const BASES = {
       ortho: { name: 'תצ״א', src: 'Esri', layer: ortho },
@@ -271,9 +299,12 @@
     };
     const OVERLAYS = {
       labels: { name: 'שמות ויישובים', src: 'Esri', layer: labels },
-      roads: { name: 'כבישים', src: 'Esri', layer: roads },
+      roads: { name: 'כבישים ושמות רחובות', src: 'Esri', layer: roads, note: 'שמות הרחובות מופיעים בהגדלה לרמת שכונה' },
       plans: { name: 'תוכניות (קווים כחולים)', src: 'מנהל התכנון', layer: plansLayer, note: 'מוצג בהגדלה לרמת שכונה (קנ״מ 1:25,000 ומטה)' },
-      plots: { name: 'מגרשים וייעודי קרקע', src: 'מנהל התכנון', layer: plotsLayer, note: 'מוצג בהגדלה לרמת רחוב (קנ״מ 1:10,000 ומטה)' },
+      plots: { name: 'מגרשים וייעודי קרקע', src: 'מנהל התכנון', layer: plotsLayer, note: 'תוכניות מקומיות מאושרות (מקוונות). מספרי המגרשים מופיעים בהגדלה לרמת רחוב' },
+      muni: { name: 'רשויות מקומיות (גבולות שיפוט)', src: 'משרד הפנים', layer: muniLayer, note: 'קו כחול' },
+      vaad: { name: 'ועדים מקומיים', src: 'משרד הפנים', layer: vaadLayer, note: 'יישובים בתוך מועצות אזוריות. קו אדום דק' },
+      mt: { name: 'ועדות מקומיות לתכנון (מרחבי תכנון)', src: 'מנהל התכנון', layer: mtLayer, note: 'קו כתום מקווקו. שם הוועדה מופיע בלחיצה על המפה' },
     };
     const LS_KEY = 'parcel-map-layers';
     const lsLoad = () => { try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch { return {}; } };
@@ -420,33 +451,54 @@
         const cb = `__jp${Date.now()}${Math.floor(Math.random() * 1e6)}`;
         const sc = document.createElement('script');
         const done = () => { delete window[cb]; sc.remove(); clearTimeout(t); };
-        const t = setTimeout(() => { done(); reject(new Error('timeout')); }, timeoutMs);
+        // אחרי timeout התשובה עוד עלולה להגיע - משאירים פונקציה ריקה כדי שלא תהיה שגיאה
+        const t = setTimeout(() => { sc.remove(); window[cb] = () => { delete window[cb]; }; setTimeout(() => { delete window[cb]; }, 60000); reject(new Error('timeout')); }, timeoutMs);
         window[cb] = (d) => { done(); resolve(d); };
         sc.onerror = () => { done(); reject(new Error('network')); };
         sc.src = `${url}${url.includes('?') ? '&' : '?'}callback=${cb}`;
         document.head.appendChild(sc);
       });
     }
-    function queryXplan(layerId, latlng, fields) {
+    function queryAt(service, layerId, latlng, fields, where) {
       const qs = new URLSearchParams({
         geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
         spatialRel: 'esriSpatialRelIntersects', outFields: fields, returnGeometry: 'false', f: 'json',
+        ...(where ? { where } : {}),
       });
-      return jsonp(`${XPLAN}/${layerId}/query?${qs}`).then((d) => (d.features || []).map((f) => f.attributes));
+      return jsonp(`${service}/${layerId}/query?${qs}`).then((d) => (d.features || []).map((f) => f.attributes));
     }
+    const clean = (v) => String(v ?? '').trim();
     async function identifyPlanning(latlng) {
-      const wantPlans = map.hasLayer(plansLayer) && map.getZoom() >= 14;
-      const wantPlots = map.hasLayer(plotsLayer) && map.getZoom() >= 15;
-      if (!wantPlans && !wantPlots) return;
-      const [plans, plots] = await Promise.all([
-        wantPlans ? queryXplan(1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc').catch(() => null) : [],
-        wantPlots ? queryXplan(4, latlng, 'num,mavat_name,pl_number,pl_name,legal_area').catch(() => null) : [],
+      const z = map.getZoom();
+      const wantPlans = map.hasLayer(plansLayer) && z >= 14;
+      const wantPlots = map.hasLayer(plotsLayer) && z >= 15;
+      const wantMuni = map.hasLayer(muniLayer), wantVaad = map.hasLayer(vaadLayer) && z >= 11, wantMt = map.hasLayer(mtLayer);
+      if (!wantPlans && !wantPlots && !wantMuni && !wantVaad && !wantMt) return;
+      const q = (want, ...args) => (want ? queryAt(...args).catch(() => null) : Promise.resolve([]));
+      const [plans, plots, muni, vaad, mt] = await Promise.all([
+        q(wantPlans, XPLAN, 1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc'),
+        q(wantPlots, XPLAN, 4, latlng, 'num,mavat_name,pl_number,pl_name,legal_area', PLOT_WHERE),
+        q(wantMuni, GVUL, 1, latlng, 'Muni_Heb,Sug_Muni'),
+        q(wantVaad, GVUL, 2, latlng, 'Vaad_Heb,Muni_Heb', VAAD_WHERE),
+        q(wantMt, GVUL, 3, latlng, 'MT_Heb,Sug_MT,Muni_In_MT'),
       ]);
       let html = '';
+      const section = (want, title, rows, render, empty) => {
+        if (!want) return;
+        html += `<h5>${title}</h5>`;
+        if (rows === null) html += '<div class="item">לא ניתן לטעון</div>';
+        else if (!rows.length) html += `<div class="item">${empty}</div>`;
+        else html += rows.map(render).join('');
+      };
+      section(wantMuni, 'רשות מקומית', muni, (a) => `<div class="item"><b>${escHtml(clean(a.Muni_Heb))}</b> · ${escHtml(clean(a.Sug_Muni))}</div>`, 'מחוץ לתחום שיפוט');
+      section(wantVaad, 'ועד מקומי', vaad, (a) => `<div class="item"><b>${escHtml(clean(a.Vaad_Heb) || clean(a.Muni_Heb))}</b>` +
+        `${clean(a.Vaad_Heb) && clean(a.Muni_Heb) ? ` · ${escHtml(clean(a.Muni_Heb))}` : ''}</div>`, 'אין ועד מקומי בנקודה (שטח של עירייה או מועצה מקומית)');
+      section(wantMt, 'ועדה מקומית לתכנון', mt, (a) => `<div class="item"><b>${escHtml(clean(a.MT_Heb))}</b> · ${escHtml(clean(a.Sug_MT))}` +
+        `${clean(a.Muni_In_MT) ? `<br><span class="src">${escHtml(clean(a.Muni_In_MT).slice(0, 120))}</span>` : ''}</div>`, 'אין מרחב תכנון בנקודה');
       if (wantPlots) {
         html += '<h5>מגרשים וייעודי קרקע</h5>';
         if (plots === null) html += '<div class="item">לא ניתן לטעון</div>';
-        else if (!plots.length) html += '<div class="item">אין מגרש בנקודה</div>';
+        else if (!plots.length) html += '<div class="item">אין מגרש בתוכנית מקומית מאושרת בנקודה</div>';
         else html += plots.slice(0, 4).map((a) => `<div class="item"><b>מגרש ${escHtml(a.num || '—')}</b> · ${escHtml(a.mavat_name || '')}` +
           `${a.legal_area ? ` · ${Math.round(a.legal_area).toLocaleString('he-IL')} מ״ר` : ''}<br><span class="src">תכנית ${escHtml(a.pl_number || '')}</span></div>`).join('');
       }
