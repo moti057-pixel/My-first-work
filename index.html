@@ -94,6 +94,15 @@
     .act.primary { background: var(--accent); color: var(--accent-text); }
 
     /* כפתור המיקום שלי: מעקב פעיל / מעקב בלי מרכוז */
+    /* סמן המיקום שלי: נקודה כשאין כיוון, חץ שמסתובב לכיוון התנועה כשיש */
+    .me-icon { position: relative; width: 44px; height: 44px; }
+    .me-icon .me-arrow { position: absolute; inset: 0; display: none; transition: transform .35s ease-out; }
+    .me-icon.has-heading .me-arrow { display: block; }
+    .me-icon .me-dot {
+      position: absolute; left: 14px; top: 14px; width: 16px; height: 16px; border-radius: 50%;
+      background: #1a73e8; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25);
+    }
+    .me-icon.has-heading .me-dot { display: none; }
     button.me.tracking.following { background: #1a73e8; color: #fff; border-color: #1a73e8; }
     button.me.tracking:not(.following) { color: #1a73e8; border: 2px solid #1a73e8; }
 
@@ -825,21 +834,108 @@
         .bindTooltip('נ״צ', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
         .addTo(pointLayer);
     }
+    const meIcon = L.divIcon({
+      className: '', iconSize: [44, 44], iconAnchor: [22, 22],
+      html: `<div class="me-icon"><svg class="me-arrow" viewBox="0 0 44 44" aria-hidden="true">
+        <path d="M22 4 L35 37 L22 30 L9 37 Z" fill="#1a73e8" stroke="#fff" stroke-width="3" stroke-linejoin="round"/></svg>
+        <div class="me-dot"></div></div>`,
+    });
+    // הזזה חלקה של הסמן בין קריאות GPS (בלי קפיצות)
+    let meAnim = null;
+    function animateMe(to, ms = 800) {
+      const m = state.meMarker, c = state.meCircle;
+      if (meAnim) cancelAnimationFrame(meAnim);
+      const from = m.getLatLng(), t0 = performance.now();
+      if (from.distanceTo(to) > 2000) { m.setLatLng(to); c.setLatLng(to); return; } // קפיצה גדולה - בלי אנימציה
+      const step = (t) => {
+        const k = Math.min(1, (t - t0) / ms), e = k * (2 - k);
+        const ll = L.latLng(from.lat + (to.lat - from.lat) * e, from.lng + (to.lng - from.lng) * e);
+        m.setLatLng(ll); c.setLatLng(ll);
+        meAnim = k < 1 ? requestAnimationFrame(step) : null;
+      };
+      meAnim = requestAnimationFrame(step);
+    }
     function setMe(latlng, accuracy = 0) {
       state.me = { lat: latlng.lat, lng: latlng.lng, acc: accuracy };
-      if (state.meMarker) { // עדכון במקום, בלי להבהב
-        state.meMarker.setLatLng(latlng);
-        state.meCircle.setLatLng(latlng).setRadius(accuracy || 0);
+      if (state.meMarker) {
+        state.meCircle.setRadius(accuracy || 0);
+        animateMe(latlng);
         return;
       }
       state.meCircle = L.circle(latlng, { radius: accuracy || 0, color: '#1a73e8', weight: 1, fillColor: '#1a73e8', fillOpacity: 0.12, interactive: false }).addTo(meLayer);
-      state.meMarker = L.circleMarker(latlng, { radius: 8, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1, interactive: false })
-        .bindTooltip('המיקום שלי', { permanent: true, direction: 'top', offset: [0, -8], className: 'point-label' })
+      state.meMarker = L.marker(latlng, { icon: meIcon, interactive: false, keyboard: false, zIndexOffset: 1000 })
+        .bindTooltip('המיקום שלי', { permanent: true, direction: 'top', offset: [0, -20], className: 'point-label' })
         .addTo(meLayer);
+      applyHeading();
     }
     function clearMe() {
+      if (meAnim) cancelAnimationFrame(meAnim);
       meLayer.clearLayers();
-      Object.assign(state, { me: null, meMarker: null, meCircle: null, lastIdentify: null });
+      Object.assign(state, { me: null, meMarker: null, meCircle: null, lastIdentify: null, heading: null, lastFixLL: null });
+    }
+
+    // ---------- כיוון תנועה ----------
+    // בנסיעה (מהירות מעל ~5 קמ"ש): הכיוון לפי ה-GPS (או לפי שתי הקריאות האחרונות).
+    // בעמידה או בהליכה איטית: לפי מצפן הטלפון, אם יש.
+    const MOVING_SPEED = 1.5; // מ'/ש'
+    let compassHeading = null, lastSpeed = 0, compassOn = false;
+    function bearing(a, b) {
+      const toR = Math.PI / 180, f1 = a.lat * toR, f2 = b.lat * toR, dl = (b.lng - a.lng) * toR;
+      const y = Math.sin(dl) * Math.cos(f2), x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+      return (Math.atan2(y, x) / toR + 360) % 360;
+    }
+    let shownHeading = null;
+    function applyHeading() {
+      const el = state.meMarker && state.meMarker.getElement && state.meMarker.getElement();
+      if (!el) return;
+      const icon = el.querySelector('.me-icon');
+      const h = state.heading;
+      icon.classList.toggle('has-heading', h != null);
+      if (h == null) return;
+      // מסלול הסיבוב הקצר (למשל 350° → 10° דרך 0° ולא דרך 180°)
+      if (shownHeading == null) shownHeading = h;
+      else shownHeading += ((h - shownHeading + 540) % 360) - 180;
+      icon.querySelector('.me-arrow').style.transform = `rotate(${shownHeading}deg)`;
+    }
+    function updateHeadingFromFix(pos, latlng) {
+      const c = pos.coords;
+      lastSpeed = Number.isFinite(c.speed) ? c.speed : lastSpeed;
+      const prev = state.lastFixLL;
+      if (lastSpeed >= MOVING_SPEED && Number.isFinite(c.heading)) {
+        state.heading = c.heading;
+      } else if (prev && prev.distanceTo(latlng) > Math.max(8, (c.accuracy || 0) * 0.5) && !(compassHeading != null && lastSpeed < MOVING_SPEED && Number.isFinite(c.speed))) {
+        state.heading = bearing(prev, latlng); // אין כיוון מה-GPS: לפי התזוזה
+      } else if (compassHeading != null) {
+        state.heading = compassHeading;
+      }
+      if (!prev || prev.distanceTo(latlng) > Math.max(8, (c.accuracy || 0) * 0.5)) state.lastFixLL = latlng;
+      applyHeading();
+    }
+    function onOrientation(e) {
+      let h = null;
+      if (Number.isFinite(e.webkitCompassHeading)) h = e.webkitCompassHeading; // iPhone
+      else if (e.absolute && Number.isFinite(e.alpha)) h = 360 - e.alpha;     // אנדרואיד
+      if (h == null) return;
+      const screenAngle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+      compassHeading = (h + screenAngle + 360) % 360;
+      if (state.me && lastSpeed < MOVING_SPEED) { state.heading = compassHeading; applyHeading(); }
+    }
+    async function startCompass() {
+      if (compassOn || !window.DeviceOrientationEvent) return;
+      try {
+        // iPhone: צריך אישור, ורק מתוך לחיצה של המשתמש
+        if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+          if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return;
+        }
+      } catch { return; }
+      window.addEventListener('deviceorientationabsolute', onOrientation);
+      window.addEventListener('deviceorientation', onOrientation);
+      compassOn = true;
+    }
+    function stopCompass() {
+      window.removeEventListener('deviceorientationabsolute', onOrientation);
+      window.removeEventListener('deviceorientation', onOrientation);
+      compassOn = false; compassHeading = null; shownHeading = null;
     }
     async function locatePoint(latlng) {
       state.destIsMe = false;
@@ -913,6 +1009,7 @@
       const latlng = L.latLng(pos.coords.latitude, pos.coords.longitude);
       const first = !state.me;
       setMe(latlng, pos.coords.accuracy);
+      updateHeadingFromFix(pos, latlng);
       if (first) {
         if (navTarget()) { // יש יעד: מציגים את שניהם
           map.fitBounds(L.latLngBounds([latlng, navTarget()]), { padding: [80, 80], maxZoom: 18 });
@@ -925,7 +1022,7 @@
         }
         return;
       }
-      if (state.following) map.panTo(latlng, { animate: true });
+      if (state.following) map.panTo(latlng, { animate: true, duration: 0.8, easeLinearity: 0.5 });
       // בלי יעד: כשזזים יותר מ-25 מ׳ מזהים מחדש את החלקה שבה אני נמצא
       if ((state.destIsMe || !navTarget()) && (!state.lastIdentify || state.lastIdentify.distanceTo(latlng) > 25)) {
         identifyMyParcel(latlng, true);
@@ -946,6 +1043,7 @@
     function startTracking() {
       if (!navigator.geolocation) { showResult('הדפדפן לא תומך באיתור מיקום', true); return; }
       showResult('מאתר את המיקום שלך…');
+      startCompass(); // באותה לחיצה (נדרש באייפון)
       state.watchId = navigator.geolocation.watchPosition(onFix, onFixError,
         { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
       setFollowing(true);
@@ -953,6 +1051,7 @@
     function stopTracking() {
       if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
       state.watchId = null;
+      stopCompass();
       const wasMe = state.destIsMe;
       clearMe();
       setFollowing(false);
