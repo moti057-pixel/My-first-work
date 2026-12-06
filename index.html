@@ -171,17 +171,24 @@
       width: 44px; height: 44px; border: 0; background: transparent; font-size: 22px; cursor: pointer; border-radius: 8px;
     }
     .pins-ctl.on > button { background: #d62728; }
-    .pins-bar { display: none; padding: 6px 8px; font: 13px "Segoe UI", Arial, sans-serif; direction: rtl; text-align: right; max-width: 220px; }
-    .pins-ctl.on .pins-bar { display: block; }
-    .pins-bar .hint { color: var(--muted); font-size: .75rem; margin-bottom: 4px; }
+    /* פס נעיצה קטן בתחתית - כדי לא להסתיר את המפה (ואת הגוש) בזמן הנעיצה */
+    .pins-bar {
+      position: fixed; z-index: 1000; left: 10px; bottom: calc(64px + env(safe-area-inset-bottom));
+      max-width: calc(100vw - 140px); display: none; flex-wrap: wrap; align-items: center; gap: 6px;
+      background: var(--panel); color: var(--text); border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.3);
+      padding: 6px 8px; font: 13px "Segoe UI", Arial, sans-serif; direction: rtl;
+    }
+    body.pin-mode .pins-bar { display: flex; }
+    .pins-bar .count { white-space: nowrap; }
     .pins-bar button {
-      display: block; width: 100%; margin-top: 4px; padding: 5px 8px; border-radius: 6px; cursor: pointer;
+      padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap;
       border: 1px solid var(--border); background: var(--field); color: var(--text); font: .8rem "Segoe UI", Arial, sans-serif;
     }
     .pins-bar button.danger { color: var(--error); }
+    .pins-bar button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
     .pin-label {
-      background: transparent; border: 0; box-shadow: none; padding: 0;
-      color: #fff; font: bold 12px Arial, sans-serif; text-shadow: 0 0 3px #000, 0 0 2px #000;
+      background: #fff; border: 1.5px solid #e0201b; border-radius: 9px; box-shadow: none; padding: 0 5px;
+      color: #e0201b; font: bold 11px Arial, sans-serif; line-height: 15px;
     }
     .pin-label::before { display: none; }
     @media (max-width: 600px) {
@@ -514,20 +521,24 @@
       onAdd() {
         const box = L.DomUtil.create('div', 'pins-ctl');
         L.DomEvent.disableClickPropagation(box); L.DomEvent.disableScrollPropagation(box);
-        box.innerHTML = `<button type="button" title="נעיצת נקודות" aria-label="נעיצת נקודות" aria-pressed="false">📌</button>
-          <div class="pins-bar"><div class="hint">הקשה על המפה מוסיפה נקודה אדומה. הקשה על נקודה – ירוק. לחיצה ארוכה – מחיקה.</div>
-          <div class="count"></div>
-          <button type="button" data-act="reset">כל הנקודות לאדום</button>
-          <button type="button" data-act="clear" class="danger">מחיקת כל הנקודות</button>
-          <button type="button" data-act="done">סיום נעיצה</button></div>`;
-        const toggle = box.querySelector('button');
-        toggle.onclick = () => this.setMode(!pinMode);
-        box.querySelector('[data-act=done]').onclick = () => this.setMode(false);
-        box.querySelector('[data-act=reset]').onclick = () => {
+        box.innerHTML = `<button type="button" title="נעיצת נקודות" aria-label="נעיצת נקודות" aria-pressed="false">📌</button>`;
+        box.querySelector('button').onclick = () => this.setMode(!pinMode);
+        // הפס עצמו מחוץ למפה (בתחתית המסך)
+        const bar = document.createElement('div');
+        bar.className = 'pins-bar';
+        bar.title = 'הקשה על המפה מוסיפה נקודה אדומה. הקשה על נקודה – ירוק. לחיצה ארוכה – מחיקה.';
+        bar.innerHTML = `<span class="count"></span>
+          <button type="button" data-act="reset" title="כל הנקודות לאדום">↺ לאדום</button>
+          <button type="button" data-act="clear" class="danger" title="מחיקת כל הנקודות">🗑 מחיקה</button>
+          <button type="button" data-act="done" class="primary">סיום</button>`;
+        document.body.appendChild(bar);
+        this._bar = bar;
+        bar.querySelector('[data-act=done]').onclick = () => this.setMode(false);
+        bar.querySelector('[data-act=reset]').onclick = () => {
           pins.forEach((p) => { p.done = false; p.marker.setStyle(pinStyle(false)); });
           savePins(); this.update();
         };
-        box.querySelector('[data-act=clear]').onclick = () => {
+        bar.querySelector('[data-act=clear]').onclick = () => {
           if (!pins.length || !confirm(`למחוק את כל ${pins.length} הנקודות?`)) return;
           pinsLayer.clearLayers(); pins = [];
           savePins(); this.update();
@@ -538,17 +549,18 @@
       setMode(on) {
         pinMode = on;
         this._box.classList.toggle('on', on);
+        document.body.classList.toggle('pin-mode', on);
         this._box.querySelector('button').setAttribute('aria-pressed', String(on));
         map.getContainer().style.cursor = on ? 'crosshair' : '';
         if (on) layersPanel.open(false);
         this.update();
       },
       update() {
-        if (!this._box) return;
+        if (!this._bar) return;
         const green = pins.filter((p) => p.done).length;
-        this._box.querySelector('.count').innerHTML = pins.length
-          ? `<b>${pins.length}</b> נקודות · <span style="color:${PIN_GREEN}">${green} ירוקות</span> · <span style="color:${PIN_RED}">${pins.length - green} אדומות</span>`
-          : 'אין נקודות עדיין';
+        this._bar.querySelector('.count').innerHTML = pins.length
+          ? `📌 <b>${pins.length}</b> · <span style="color:${PIN_GREEN}">●${green}</span> <span style="color:${PIN_RED}">●${pins.length - green}</span>`
+          : '📌 הקישו על המפה';
       },
     });
     const pinsControl = new PinsControl({ position: 'topleft' }).addTo(map);
