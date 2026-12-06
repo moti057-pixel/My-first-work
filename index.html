@@ -149,6 +149,7 @@
     .info-pop .item:last-child { border-bottom: 0; }
     .info-pop table { border-collapse: collapse; }
     .info-pop td { padding: 1px 4px; border-bottom: 1px solid #eee; vertical-align: top; }
+    .info-pop a.plan-link { color: #0b6bcb; font-weight: bold; text-decoration: underline; white-space: nowrap; }
     .info-pop td:first-child { color: #5f6b7d; white-space: nowrap; }
     .img-date {
       background: rgba(255,255,255,.9); color: #1d2330; border-radius: 3px; padding: 1px 7px;
@@ -598,13 +599,21 @@
       if (!wantPlans && !wantPlots && !wantMuni && !wantVaad && !wantMt) return;
       const q = (want, ...args) => (want ? queryAt(...args).catch(() => null) : Promise.resolve([]));
       const [plans, plots, muni, vaad, mt] = await Promise.all([
-        q(wantPlans, XPLAN, 1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc'),
+        // התוכניות נשלפות גם כשרק שכבת המגרשים דלוקה - כדי לקבל את הקישור למבא"ת של מספר התוכנית במגרש
+        q(wantPlans || wantPlots, XPLAN, 1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc'),
         q(wantPlots, XPLAN, 4, latlng, 'num,mavat_name,pl_number,pl_name,legal_area', PLOT_WHERE),
         q(wantMuni, GVUL, 1, latlng, 'Muni_Heb,Sug_Muni'),
         q(wantVaad, GVUL, 2, latlng, 'Vaad_Heb,Muni_Heb', VAAD_WHERE),
         q(wantMt, GVUL, 3, latlng, 'MT_Heb,Sug_MT,Muni_In_MT'),
       ]);
       let html = '';
+      // מספר תוכנית לחיץ: פותח את התוכנית במבא"ת בחלון חדש
+      const urlByNum = new Map((plans || []).filter((a) => a.pl_url).map((a) => [clean(a.pl_number), a.pl_url]));
+      const planLink = (num) => {
+        const n = clean(num), url = urlByNum.get(n);
+        if (!n) return '';
+        return url ? `<a class="plan-link" href="${escHtml(url)}" target="_blank" rel="noopener" title="פתיחת התוכנית במבא״ת">${escHtml(n)} ↗</a>` : escHtml(n);
+      };
       const section = (want, title, rows, render, empty) => {
         if (!want) return;
         html += `<h5>${title}</h5>`;
@@ -622,15 +631,14 @@
         if (plots === null) html += '<div class="item">לא ניתן לטעון</div>';
         else if (!plots.length) html += '<div class="item">אין מגרש בתוכנית מקומית מאושרת בנקודה</div>';
         else html += plots.slice(0, 4).map((a) => `<div class="item"><b>מגרש ${escHtml(a.num || '—')}</b> · ${escHtml(a.mavat_name || '')}` +
-          `${a.legal_area ? ` · ${Math.round(a.legal_area).toLocaleString('he-IL')} מ״ר` : ''}<br><span class="src">תכנית ${escHtml(a.pl_number || '')}</span></div>`).join('');
+          `${a.legal_area ? ` · ${Math.round(a.legal_area).toLocaleString('he-IL')} מ״ר` : ''}<br><span class="src">תכנית ${planLink(a.pl_number)}</span></div>`).join('');
       }
       if (wantPlans) {
         html += '<h5>תוכניות בנקודה</h5>';
         if (plans === null) html += '<div class="item">לא ניתן לטעון</div>';
         else if (!plans.length) html += '<div class="item">אין תוכנית בנקודה</div>';
-        else html += plans.slice(0, 8).map((a) => `<div class="item"><b>${escHtml(a.pl_number || '')}</b> ${escHtml((a.pl_name || '').slice(0, 70))}` +
-          `<br><span class="src">${escHtml(a.internet_short_status || a.station_desc || '')}</span>` +
-          `${a.pl_url ? ` · <a href="${escHtml(a.pl_url)}" target="_blank" rel="noopener">מבא״ת ↗</a>` : ''}</div>`).join('') +
+        else html += plans.slice(0, 8).map((a) => `<div class="item"><b>${planLink(a.pl_number)}</b> ${escHtml((a.pl_name || '').slice(0, 70))}` +
+          `<br><span class="src">${escHtml(a.internet_short_status || a.station_desc || '')}</span></div>`).join('') +
           (plans.length > 8 ? `<div class="item src">ועוד ${plans.length - 8} תוכניות</div>` : '');
       }
       L.popup({ maxWidth: 320, autoPanPaddingTopLeft: [10, 140] }).setLatLng(latlng)
