@@ -380,6 +380,7 @@
         pointToLayer: (f, ll) => L.circleMarker(ll, { radius: 6, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }),
         onEachFeature: (f, l) => l.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
+          if (pinMode) { addPin(e.latlng); return; } // במצב נעיצה - נועצים גם בתוך שכבת קובץ
           L.popup({ maxWidth: 300 }).setLatLng(e.latlng)
             .setContent(`<div class="info-pop"><h5>${escHtml(name)}</h5>${propsTable(f.properties)}</div>`).openOn(map);
         }),
@@ -718,6 +719,7 @@
         });
         layer.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
+          if (pinMode) { addPin(e.latlng); return; } // במצב נעיצה - נועצים גם בתוך חלקה
           setPoint(null);
           state.destIsMe = false;
           setFollowing(false);
