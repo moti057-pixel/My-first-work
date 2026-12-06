@@ -165,6 +165,25 @@
     .gush-label::before { display: none; }
     .leaflet-container:not(.show-gush-labels) .gush-label { display: none; }
     .point-label { font-weight: bold; }
+    /* נעיצת נקודות */
+    .pins-ctl { background: var(--panel); color: var(--text); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+    .pins-ctl > button {
+      width: 44px; height: 44px; border: 0; background: transparent; font-size: 22px; cursor: pointer; border-radius: 8px;
+    }
+    .pins-ctl.on > button { background: #d62728; }
+    .pins-bar { display: none; padding: 6px 8px; font: 13px "Segoe UI", Arial, sans-serif; direction: rtl; text-align: right; max-width: 220px; }
+    .pins-ctl.on .pins-bar { display: block; }
+    .pins-bar .hint { color: var(--muted); font-size: .75rem; margin-bottom: 4px; }
+    .pins-bar button {
+      display: block; width: 100%; margin-top: 4px; padding: 5px 8px; border-radius: 6px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--field); color: var(--text); font: .8rem "Segoe UI", Arial, sans-serif;
+    }
+    .pins-bar button.danger { color: var(--error); }
+    .pin-label {
+      background: transparent; border: 0; box-shadow: none; padding: 0;
+      color: #fff; font: bold 12px Arial, sans-serif; text-shadow: 0 0 3px #000, 0 0 2px #000;
+    }
+    .pin-label::before { display: none; }
     @media (max-width: 600px) {
       .searchbar { top: 8px; right: 8px; width: calc(100vw - 16px); padding: 8px; }
       .leaflet-top { top: calc(var(--card-h, 104px) + 14px); }
@@ -453,6 +472,87 @@
     });
     const layersPanel = new LayersPanel({ position: 'topleft' }).addTo(map);
     map.on('click', () => layersPanel.open(false));
+
+    // ---------- נעיצת נקודות ----------
+    // במצב נעיצה כל הקשה על המפה מוסיפה נקודה אדומה. הקשה על נקודה מסמנת אותה בירוק (והקשה נוספת מחזירה לאדום).
+    // לחיצה ארוכה / לחיצה ימנית על נקודה מוחקת אותה. הנקודות נשמרות בדפדפן.
+    const PIN_RED = '#e0201b', PIN_GREEN = '#1fae3a', PINS_KEY = 'parcel-map-pins';
+    const pinsLayer = L.featureGroup().addTo(map);
+    let pins = []; // {lat, lng, done, marker}
+    let pinMode = false;
+    const savePins = () => {
+      try { localStorage.setItem(PINS_KEY, JSON.stringify(pins.map(({ lat, lng, done }) => ({ lat, lng, done })))); } catch { /* חסום */ }
+    };
+    const pinStyle = (done) => ({ radius: 9, color: '#fff', weight: 3, fillColor: done ? PIN_GREEN : PIN_RED, fillOpacity: 1 });
+    function renumberPins() {
+      pins.forEach((p, i) => p.marker.setTooltipContent(String(i + 1)));
+      pinsControl.update();
+    }
+    function addPin(latlng, done = false, save = true) {
+      const p = { lat: latlng.lat, lng: latlng.lng, done };
+      p.marker = L.circleMarker(latlng, { ...pinStyle(done), bubblingMouseEvents: false })
+        .bindTooltip(String(pins.length + 1), { permanent: true, direction: 'top', offset: [0, -9], className: 'pin-label' })
+        .on('click', (e) => {
+          L.DomEvent.stop(e);
+          p.done = !p.done;
+          p.marker.setStyle(pinStyle(p.done));
+          savePins(); pinsControl.update();
+        })
+        .on('contextmenu', (e) => {
+          L.DomEvent.stop(e);
+          if (!confirm(`למחוק את נקודה ${pins.indexOf(p) + 1}?`)) return;
+          pinsLayer.removeLayer(p.marker);
+          pins = pins.filter((x) => x !== p);
+          savePins(); renumberPins();
+        })
+        .addTo(pinsLayer);
+      pins.push(p);
+      if (save) { savePins(); pinsControl.update(); }
+    }
+    const PinsControl = L.Control.extend({
+      onAdd() {
+        const box = L.DomUtil.create('div', 'pins-ctl');
+        L.DomEvent.disableClickPropagation(box); L.DomEvent.disableScrollPropagation(box);
+        box.innerHTML = `<button type="button" title="נעיצת נקודות" aria-label="נעיצת נקודות" aria-pressed="false">📌</button>
+          <div class="pins-bar"><div class="hint">הקשה על המפה מוסיפה נקודה אדומה. הקשה על נקודה – ירוק. לחיצה ארוכה – מחיקה.</div>
+          <div class="count"></div>
+          <button type="button" data-act="reset">כל הנקודות לאדום</button>
+          <button type="button" data-act="clear" class="danger">מחיקת כל הנקודות</button>
+          <button type="button" data-act="done">סיום נעיצה</button></div>`;
+        const toggle = box.querySelector('button');
+        toggle.onclick = () => this.setMode(!pinMode);
+        box.querySelector('[data-act=done]').onclick = () => this.setMode(false);
+        box.querySelector('[data-act=reset]').onclick = () => {
+          pins.forEach((p) => { p.done = false; p.marker.setStyle(pinStyle(false)); });
+          savePins(); this.update();
+        };
+        box.querySelector('[data-act=clear]').onclick = () => {
+          if (!pins.length || !confirm(`למחוק את כל ${pins.length} הנקודות?`)) return;
+          pinsLayer.clearLayers(); pins = [];
+          savePins(); this.update();
+        };
+        this._box = box;
+        return box;
+      },
+      setMode(on) {
+        pinMode = on;
+        this._box.classList.toggle('on', on);
+        this._box.querySelector('button').setAttribute('aria-pressed', String(on));
+        map.getContainer().style.cursor = on ? 'crosshair' : '';
+        if (on) layersPanel.open(false);
+        this.update();
+      },
+      update() {
+        if (!this._box) return;
+        const green = pins.filter((p) => p.done).length;
+        this._box.querySelector('.count').innerHTML = pins.length
+          ? `<b>${pins.length}</b> נקודות · <span style="color:${PIN_GREEN}">${green} ירוקות</span> · <span style="color:${PIN_RED}">${pins.length - green} אדומות</span>`
+          : 'אין נקודות עדיין';
+      },
+    });
+    const pinsControl = new PinsControl({ position: 'topleft' }).addTo(map);
+    try { (JSON.parse(localStorage.getItem(PINS_KEY)) || []).forEach((p) => addPin(L.latLng(p.lat, p.lng), !!p.done, false)); } catch { /* אין */ }
+    pinsControl.update();
 
     // ---------- זיהוי תוכניות ומגרשים בלחיצה ----------
     function jsonp(url, timeoutMs = 15000) {
@@ -1131,7 +1231,10 @@
     const card = document.querySelector('.searchbar');
     const syncCardH = () => document.documentElement.style.setProperty('--card-h', `${card.offsetHeight}px`);
     new ResizeObserver(syncCardH).observe(card); syncCardH();
-    map.on('click', (e) => { locatePoint(e.latlng); identifyPlanning(e.latlng); });
+    map.on('click', (e) => {
+      if (pinMode) { addPin(e.latlng); return; }
+      locatePoint(e.latlng); identifyPlanning(e.latlng);
+    });
 
     // פתיחה מקישור: ?gush=&helka=&pt=
     const params = new URLSearchParams(location.search);
