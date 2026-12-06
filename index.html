@@ -149,6 +149,25 @@
     .info-pop .item:last-child { border-bottom: 0; }
     .info-pop table { border-collapse: collapse; }
     .info-pop td { padding: 1px 4px; border-bottom: 1px solid #eee; vertical-align: top; }
+    .info-ctl { background: var(--panel); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+    .info-ctl > button { width: 44px; height: 44px; border: 0; background: transparent; font-size: 22px; cursor: pointer; border-radius: 8px; }
+    .info-ctl.on > button { background: #0b6bcb; }
+    .info-hint {
+      position: fixed; z-index: 1000; left: 10px; bottom: calc(64px + env(safe-area-inset-bottom)); max-width: calc(100vw - 140px);
+      display: none; align-items: center; gap: 8px; background: var(--panel); color: var(--text); border-radius: 10px;
+      box-shadow: 0 2px 10px rgba(0,0,0,.3); padding: 6px 8px; font: 13px "Segoe UI", Arial, sans-serif; direction: rtl;
+    }
+    body.info-mode .info-hint { display: flex; }
+    .info-hint button { padding: 5px 9px; border-radius: 6px; cursor: pointer; border: 0; background: var(--accent); color: var(--accent-text); font: .8rem "Segoe UI", Arial, sans-serif; }
+    .info-pop .ip-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+    .info-pop .ip-ltr { direction: ltr; unicode-bidi: isolate; }
+    .info-pop .ip-btn {
+      border: 1px solid #c9d2df; background: #f6f7f9; color: #0b6bcb; border-radius: 6px; padding: 1px 6px;
+      font: 12px "Segoe UI", Arial, sans-serif; cursor: pointer; text-decoration: none; white-space: nowrap;
+    }
+    .info-pop .ip-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .info-pop .ip-actions .ip-btn { padding: 4px 8px; }
+    .info-pop details summary { cursor: pointer; color: #5f6b7d; font-size: .8rem; margin-top: 4px; }
     .info-pop a.plan-link { color: #0b6bcb; font-weight: bold; text-decoration: underline; white-space: nowrap; }
     .info-pop td:first-child { color: #5f6b7d; white-space: nowrap; }
     .img-date {
@@ -221,6 +240,8 @@
     </form>
     <div id="result" role="status" aria-live="polite"></div>
   </div>
+
+  <div class="info-hint" id="infoHint">ℹ️ הקישו על מקום במפה לקבלת כל המידע <button type="button" id="infoDone">סיום</button></div>
 
   <nav class="actions" id="actions" aria-label="ניווט ושיתוף" hidden>
     <a class="act primary" id="actWaze" target="_blank" rel="noopener" aria-label="ניווט ב-Waze">🚗 Waze</a>
@@ -389,6 +410,7 @@
         onEachFeature: (f, l) => l.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           if (pinMode) { addPin(e.latlng); return; } // במצב נעיצה - נועצים גם בתוך שכבת קובץ
+          if (infoMode) { identifyAll(e.latlng); return; }
           L.popup({ maxWidth: 300 }).setLatLng(e.latlng)
             .setContent(`<div class="info-pop"><h5>${escHtml(name)}</h5>${propsTable(f.properties)}</div>`).openOn(map);
         }),
@@ -549,6 +571,7 @@
       },
       setMode(on) {
         pinMode = on;
+        if (on && infoMode) infoControl.setMode(false);
         this._box.classList.toggle('on', on);
         document.body.classList.toggle('pin-mode', on);
         this._box.querySelector('button').setAttribute('aria-pressed', String(on));
@@ -567,6 +590,113 @@
     const pinsControl = new PinsControl({ position: 'topleft' }).addTo(map);
     try { (JSON.parse(localStorage.getItem(PINS_KEY)) || []).forEach((p) => addPin(L.latLng(p.lat, p.lng), !!p.done, false)); } catch { /* אין */ }
     pinsControl.update();
+
+    // ---------- כפתור מידע: הקשה על נקודה מציגה את כל המידע עליה ----------
+    let infoMode = false, infoMarker = null;
+    const InfoControl = L.Control.extend({
+      onAdd() {
+        const box = L.DomUtil.create('div', 'info-ctl');
+        L.DomEvent.disableClickPropagation(box);
+        box.innerHTML = `<button type="button" title="מידע על נקודה" aria-label="מידע על נקודה" aria-pressed="false">ℹ️</button>`;
+        box.querySelector('button').onclick = () => this.setMode(!infoMode);
+        $('infoDone').onclick = () => this.setMode(false);
+        this._box = box;
+        return box;
+      },
+      setMode(on) {
+        infoMode = on;
+        if (on && pinMode) pinsControl.setMode(false);
+        this._box.classList.toggle('on', on);
+        this._box.querySelector('button').setAttribute('aria-pressed', String(on));
+        document.body.classList.toggle('info-mode', on);
+        map.getContainer().style.cursor = on ? 'help' : '';
+        if (on) layersPanel.open(false);
+        else { map.closePopup(); if (infoMarker) { map.removeLayer(infoMarker); infoMarker = null; } }
+      },
+    });
+    const infoControl = new InfoControl({ position: 'topleft' }).addTo(map);
+    window.copyText = (btn, text) => {
+      const done = () => { const t = btn.textContent; btn.textContent = '✓ הועתק'; setTimeout(() => { btn.textContent = t; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => prompt('העתקה:', text));
+      else prompt('העתקה:', text);
+    };
+    // שדות טכניים שלא מעניינים בפרטים הנוספים של החלקה
+    const SKIP_FIELDS = /^(OBJECTID|FID|GlobalID|Shape.*|SHAPE.*|st_area.*|st_length.*)$/i;
+    async function identifyAll(latlng) {
+      if (infoMarker) map.removeLayer(infoMarker);
+      infoMarker = L.circleMarker(latlng, { radius: 7, color: '#fff', weight: 3, fillColor: '#0b6bcb', fillOpacity: 1, interactive: false }).addTo(map);
+      const pop = L.popup({ maxWidth: 340, autoPanPaddingTopLeft: [10, 140] }).setLatLng(latlng)
+        .setContent('<div class="info-pop">טוען מידע…</div>').openOn(map);
+      pop.once('remove', () => { if (infoMarker) { map.removeLayer(infoMarker); infoMarker = null; } });
+      const q = (...args) => queryAt(...args).catch(() => null);
+      const parcelQ = queryParcels({
+        geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', inSR: '4326',
+        spatialRel: 'esriSpatialRelIntersects', returnGeometry: 'false', outFields: '*',
+      }).then((d) => (d.features || []).map((f) => f.properties)).catch(() => null);
+      const [parcels, plans, plots, muni, vaad, mt] = await Promise.all([
+        parcelQ,
+        q(XPLAN, 1, latlng, 'pl_number,pl_name,internet_short_status,station_desc,pl_url,entity_subtype_desc'),
+        q(XPLAN, 4, latlng, 'num,mavat_name,pl_number,pl_name,legal_area', PLOT_WHERE),
+        q(GVUL, 1, latlng, 'Muni_Heb,Sug_Muni'),
+        q(GVUL, 2, latlng, 'Vaad_Heb,Muni_Heb', VAAD_WHERE),
+        q(GVUL, 3, latlng, 'MT_Heb,Sug_MT,Muni_In_MT'),
+      ]);
+      if (!map.hasLayer(pop)) return; // החלון נסגר בינתיים
+      const urlByNum = new Map((plans || []).filter((a) => a.pl_url).map((a) => [clean(a.pl_number), a.pl_url]));
+      const planLink = (num) => {
+        const n = clean(num), url = urlByNum.get(n);
+        if (!n) return '';
+        return url ? `<a class="plan-link" href="${escHtml(url)}" target="_blank" rel="noopener" title="פתיחת התוכנית במבא״ת">${escHtml(n)} ↗</a>` : escHtml(n);
+      };
+      const fail = '<div class="item">לא ניתן לטעון</div>';
+      const itm = toITM(latlng), wgs = `${latlng.lat.toFixed(6)},${latlng.lng.toFixed(6)}`;
+      let html = `<h5>📍 מיקום</h5>
+        <div class="ip-row">רשת ישראל: <b class="ip-ltr">${itm[0]} / ${itm[1]}</b>
+          <button type="button" class="ip-btn" onclick="copyText(this,'${itm[0]} ${itm[1]}')">העתקה</button></div>
+        <div class="ip-row">קו רוחב/אורך: <span class="ip-ltr">${wgs}</span>
+          <button type="button" class="ip-btn" onclick="copyText(this,'${wgs}')">העתקה</button></div>`;
+      html += '<h5>🧱 גוש וחלקה</h5>';
+      if (parcels === null) html += fail;
+      else if (!parcels.length) html += '<div class="item">לא נמצאה חלקה רשומה בנקודה</div>';
+      else {
+        const a = parcels[0];
+        html += `<div class="item"><b>גוש ${escHtml(a.GUSH_NUM)} חלקה ${escHtml(a.PARCEL)}</b>${a.LOCALITY_N ? ` · ${escHtml(a.LOCALITY_N)}` : ''}
+          <button type="button" class="ip-btn" onclick="showParcels(${Number(a.GUSH_NUM)},[${Number(a.PARCEL)}],{fit:false})">סימון החלקה</button>`;
+        const extra = Object.entries(a).filter(([k, v]) => !SKIP_FIELDS.test(k) && !['GUSH_NUM', 'PARCEL', 'LOCALITY_N'].includes(k) && v !== null && clean(v) !== '');
+        if (extra.length) html += `<details><summary>פרטים נוספים על החלקה</summary><table>${extra.map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${escHtml(v)}</td></tr>`).join('')}</table></details>`;
+        html += '</div>';
+      }
+      html += '<h5>🏛️ רשויות</h5>';
+      const rows = [];
+      if (muni === null || vaad === null || mt === null) rows.push(fail);
+      (muni || []).forEach((a) => rows.push(`<div class="item">רשות מקומית: <b>${escHtml(clean(a.Muni_Heb))}</b> · ${escHtml(clean(a.Sug_Muni))}</div>`));
+      if (muni && !muni.length) rows.push('<div class="item">מחוץ לתחום שיפוט של רשות מקומית</div>');
+      (vaad || []).forEach((a) => clean(a.Vaad_Heb) && rows.push(`<div class="item">ועד מקומי: <b>${escHtml(clean(a.Vaad_Heb))}</b></div>`));
+      (mt || []).forEach((a) => rows.push(`<div class="item">ועדה מקומית לתכנון: <b>${escHtml(clean(a.MT_Heb))}</b> · ${escHtml(clean(a.Sug_MT))}</div>`));
+      html += rows.join('');
+      html += '<h5>📐 מגרשים וייעודי קרקע</h5>';
+      if (plots === null) html += fail;
+      else if (!plots.length) html += '<div class="item">אין מגרש בתוכנית מקומית מאושרת בנקודה</div>';
+      else html += plots.slice(0, 4).map((a) => `<div class="item"><b>מגרש ${escHtml(a.num || '—')}</b> · ${escHtml(a.mavat_name || '')}` +
+        `${a.legal_area ? ` · ${Math.round(a.legal_area).toLocaleString('he-IL')} מ״ר` : ''}<br><span class="src">תכנית ${planLink(a.pl_number)}</span></div>`).join('');
+      html += '<h5>📜 תוכניות בנקודה</h5>';
+      if (plans === null) html += fail;
+      else if (!plans.length) html += '<div class="item">אין תוכנית בנקודה</div>';
+      else html += plans.slice(0, 10).map((a) => `<div class="item"><b>${planLink(a.pl_number)}</b> ${escHtml((a.pl_name || '').slice(0, 70))}` +
+        `<br><span class="src">${escHtml([a.entity_subtype_desc, a.internet_short_status || a.station_desc].map(clean).filter(Boolean).join(' · '))}</span></div>`).join('') +
+        (plans.length > 10 ? `<div class="item src">ועוד ${plans.length - 10} תוכניות</div>` : '');
+      const page = new URL(location.href);
+      ['gush', 'helka'].forEach((k) => page.searchParams.delete(k));
+      page.searchParams.set('pt', wgs);
+      const p0 = parcels && parcels[0];
+      const shareTxt = [p0 ? `📍 גוש ${p0.GUSH_NUM} חלקה ${p0.PARCEL}` : '📍 מיקום', `נ״צ: ${itm[0]} / ${itm[1]}`,
+        `ניווט ב-Waze: https://waze.com/ul?ll=${wgs}&navigate=yes`, `מפה: ${page.href}`].join('\n');
+      html += `<div class="ip-actions">
+        <a class="ip-btn" href="https://waze.com/ul?ll=${wgs}&navigate=yes" target="_blank" rel="noopener">🚗 Waze</a>
+        <a class="ip-btn" href="https://www.google.com/maps/search/?api=1&query=${wgs}" target="_blank" rel="noopener">🗺️ Google</a>
+        <a class="ip-btn" href="https://wa.me/?text=${encodeURIComponent(shareTxt)}" target="_blank" rel="noopener">💬 שיתוף</a></div>`;
+      pop.setContent(`<div class="info-pop">${html}</div>`);
+    }
 
     // ---------- זיהוי תוכניות ומגרשים בלחיצה ----------
     function jsonp(url, timeoutMs = 15000) {
@@ -740,6 +870,7 @@
         layer.on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           if (pinMode) { addPin(e.latlng); return; } // במצב נעיצה - נועצים גם בתוך חלקה
+          if (infoMode) { identifyAll(e.latlng); return; }
           setPoint(null);
           state.destIsMe = false;
           setFollowing(false);
@@ -1255,6 +1386,7 @@
     new ResizeObserver(syncCardH).observe(card); syncCardH();
     map.on('click', (e) => {
       if (pinMode) { addPin(e.latlng); return; }
+      if (infoMode) { identifyAll(e.latlng); return; }
       locatePoint(e.latlng); identifyPlanning(e.latlng);
     });
 
